@@ -86,6 +86,18 @@ export default function InvoiceDetails() {
     );
 
   if (!invoice) return null;
+
+  const invoiceTotalWeight =
+    invoice.totalWeight ??
+    (invoice.itemGroups || [])
+      .flatMap((group) => group.items || [])
+      .reduce(
+        (sum, item) =>
+          sum + (item.totalWeight ?? (item.weight ?? 0) * (item.quantity ?? 0)),
+        0
+      );
+  const showWeightOnInvoice = invoice.showWeight === true;
+
   return (
     <div className="p-6 md:p-8">
       <Button onClick={() => navigate(-1)} variant="ghost" className="mb-6">
@@ -243,120 +255,157 @@ export default function InvoiceDetails() {
         <CardContent>
           <CardTitle className="text-lg font-semibold mb-4">Items</CardTitle>
           {invoice.itemGroups && invoice.itemGroups.length > 0 ? (
-            <div className="space-y-4">
-              {invoice.itemGroups.map((group) => (
-                <div key={group.id} className="border rounded-md p-3 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <p className="font-medium">{group.name}</p>
-                    <Badge variant={group.isShow ? "default" : "secondary"}>
-                      {group.isShow ? "Show in PDF" : "Hidden in PDF"}
-                    </Badge>
-                  </div>
-                  <div className="overflow-x-auto">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>No</TableHead>
-                          <TableHead>Item</TableHead>
-                          <TableHead>Part / Code</TableHead>
-                          <TableHead className="text-right">
-                            Cost (JPY)
-                          </TableHead>
-                          <TableHead className="text-right">
-                            Unit Price (JPY)
-                          </TableHead>
-                          <TableHead className="text-right">Markup</TableHead>
-                          <TableHead className="text-right">Qty</TableHead>
-                          <TableHead className="text-right">
-                            Unit Price
-                          </TableHead>
-                          <TableHead className="text-right">Amount</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {[...group.items]
-                          .sort(
-                            (a, b) =>
-                              (a.lineNo ?? Number.MAX_SAFE_INTEGER) -
-                              (b.lineNo ?? Number.MAX_SAFE_INTEGER),
-                          )
-                          .map((item, index) => (
-                            <TableRow
-                              key={`${group.id}-${item.itemCode ?? "item"}-${index}`}
-                            >
-                              <TableCell>{item.lineNo ?? index + 1}</TableCell>
-                              <TableCell>
-                                <p>{item.itemName}</p>
-                                {item.description && (
+            <>
+              <div className="space-y-4">
+                {invoice.itemGroups.map((group) => (
+                  <div key={group.id} className="border rounded-md p-3 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <p className="font-medium">{group.name}</p>
+                      <Badge variant={group.isShow ? "default" : "secondary"}>
+                        {group.isShow ? "Show in PDF" : "Hidden in PDF"}
+                      </Badge>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>No</TableHead>
+                            <TableHead>Item</TableHead>
+                            <TableHead>Part / Code</TableHead>
+                            <TableHead className="text-right">Weight (kg)</TableHead>
+                            <TableHead className="text-right">
+                              Cost (JPY)
+                            </TableHead>
+                            <TableHead className="text-right">
+                              Unit Price (JPY)
+                            </TableHead>
+                            <TableHead className="text-right">Markup</TableHead>
+                            <TableHead className="text-right">Qty</TableHead>
+                            <TableHead className="text-right">
+                              Total Weight (kg)
+                            </TableHead>
+                            <TableHead className="text-right">
+                              Unit Price
+                            </TableHead>
+                            <TableHead className="text-right">Amount</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {[...group.items]
+                            .sort(
+                              (a, b) =>
+                                (a.lineNo ?? Number.MAX_SAFE_INTEGER) -
+                                (b.lineNo ?? Number.MAX_SAFE_INTEGER),
+                            )
+                            .map((item, index) => (
+                              <TableRow
+                                key={`${group.id}-${item.itemCode ?? "item"}-${index}`}
+                              >
+                                <TableCell>{item.lineNo ?? index + 1}</TableCell>
+                                <TableCell>
+                                  <p>{item.itemName}</p>
+                                  {item.description && (
+                                    <p className="text-xs text-muted-foreground">
+                                      {item.description}
+                                    </p>
+                                  )}
+                                </TableCell>
+                                <TableCell>
                                   <p className="text-xs text-muted-foreground">
-                                    {item.description}
+                                    Part No: {item.partNo || "-"}
                                   </p>
-                                )}
-                              </TableCell>
-                              <TableCell>
-                                <p className="text-xs text-muted-foreground">
-                                  Part No: {item.partNo || "-"}
-                                </p>
-                                <p className="text-xs text-muted-foreground">
-                                  Item Code: {item.itemCode || "-"}
-                                </p>
-                              </TableCell>
-                              <TableCell className="text-right">
-                                {new Intl.NumberFormat("ja-JP", {
-                                  style: "currency",
-                                  currency: "JPY",
-                                }).format(item.cost ?? item.unitPriceJPY)}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                {new Intl.NumberFormat("ja-JP", {
-                                  style: "currency",
-                                  currency: "JPY",
-                                }).format(item.unitPriceJPY)}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                {(() => {
-                                  const markupMode =
-                                    item.markupMode ?? invoice.markupMode;
-                                  const markupValue =
-                                    item.markupValue ?? invoice.markupValue;
-                                  if (
-                                    !markupMode ||
-                                    markupValue === undefined
-                                  ) {
-                                    return "-";
-                                  }
-                                  if (markupMode === "percent") {
-                                    return `${markupValue}%`;
-                                  }
-                                  return new Intl.NumberFormat("ja-JP", {
+                                  <p className="text-xs text-muted-foreground">
+                                    Item Code: {item.itemCode || "-"}
+                                  </p>
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  {item.weight ?? "-"}
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  {new Intl.NumberFormat("ja-JP", {
                                     style: "currency",
                                     currency: "JPY",
-                                  }).format(markupValue);
-                                })()}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                {item.quantity}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                {new Intl.NumberFormat("en-US", {
-                                  style: "currency",
-                                  currency: invoice.currency || "JPY",
-                                }).format(item.unitPrice)}
-                              </TableCell>
-                              <TableCell className="text-right">
-                                {new Intl.NumberFormat("en-US", {
-                                  style: "currency",
-                                  currency: invoice.currency || "JPY",
-                                }).format(item.totalPrice)}
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                      </TableBody>
-                    </Table>
+                                  }).format(item.cost ?? item.unitPriceJPY)}
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  {new Intl.NumberFormat("ja-JP", {
+                                    style: "currency",
+                                    currency: "JPY",
+                                  }).format(item.unitPriceJPY)}
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  {(() => {
+                                    const markupMode =
+                                      item.markupMode ?? invoice.markupMode;
+                                    const markupValue =
+                                      item.markupValue ?? invoice.markupValue;
+                                    if (
+                                      !markupMode ||
+                                      markupValue === undefined
+                                    ) {
+                                      return "-";
+                                    }
+                                    if (markupMode === "percent") {
+                                      return `${markupValue}%`;
+                                    }
+                                    return new Intl.NumberFormat("ja-JP", {
+                                      style: "currency",
+                                      currency: "JPY",
+                                    }).format(markupValue);
+                                  })()}
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  {item.quantity}
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  {(
+                                    item.totalWeight ??
+                                    (item.weight ?? 0) * (item.quantity ?? 0)
+                                  ).toLocaleString("en-US", {
+                                    minimumFractionDigits: 0,
+                                    maximumFractionDigits: 3,
+                                  })}
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  {new Intl.NumberFormat("en-US", {
+                                    style: "currency",
+                                    currency: invoice.currency || "JPY",
+                                  }).format(item.unitPrice)}
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  {new Intl.NumberFormat("en-US", {
+                                    style: "currency",
+                                    currency: invoice.currency || "JPY",
+                                  }).format(item.totalPrice)}
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                        </TableBody>
+                      </Table>
+                    </div>
                   </div>
+                ))}
+              </div>
+              <div className="mt-3 flex justify-end">
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <span>
+                    Total Weight:{" "}
+                  {invoiceTotalWeight.toLocaleString("en-US", {
+                    minimumFractionDigits: 0,
+                    maximumFractionDigits: 3,
+                  })}{" "}
+                  kg
+                </span>
+                  <Badge
+                    variant={showWeightOnInvoice ? "default" : "secondary"}
+                  >
+                    {showWeightOnInvoice
+                      ? "Shown on invoice"
+                      : "Hidden on invoice"}
+                  </Badge>
                 </div>
-              ))}
-            </div>
+              </div>
+            </>
           ) : (
             <p className="text-muted-foreground">
               No line items on this invoice.

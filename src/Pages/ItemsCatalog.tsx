@@ -72,7 +72,7 @@ import {
   PaginationNext,
   PaginationPrevious,
 } from '@/components/ui/pagination';
-import { getPaginationRange } from '@/lib/utils';
+import { getPaginationRange, toFixed3 } from '@/lib/utils';
 
 const normalizeCatalogField = (value?: string) => (value || '').trim().toLowerCase();
 
@@ -123,6 +123,7 @@ export default function ItemsCatalog() {
     itemName: true,
     partNo: true,
     itemCode: true,
+    weight: true,
     description: true,
     defaultUnitPriceJPY: true,
     status: true,
@@ -132,6 +133,7 @@ export default function ItemsCatalog() {
     description: '',
     partNo: '',
     itemCode: '',
+    weight: '',
     defaultUnitPriceJPY: '',
     isActive: true,
   });
@@ -169,6 +171,7 @@ export default function ItemsCatalog() {
       description: '',
       partNo: '',
       itemCode: '',
+      weight: '',
       defaultUnitPriceJPY: '',
       isActive: true,
     });
@@ -197,6 +200,14 @@ export default function ItemsCatalog() {
       });
       return;
     }
+    const weightInput = formData.weight.trim();
+    const weight = weightInput === '' ? undefined : toFixed3(weightInput);
+    if (weight !== undefined && (Number.isNaN(weight) || weight < 0)) {
+      toast.error('Error', {
+        description: 'Weight should be zero or greater',
+      });
+      return;
+    }
 
     const duplicate = items.some(
       (item) => item.id !== editingItem?.id && isDuplicateCatalogItem(item, formData)
@@ -215,6 +226,7 @@ export default function ItemsCatalog() {
         description: formData.description.trim(),
         partNo: formData.partNo.trim(),
         itemCode: formData.itemCode.trim(),
+        ...(weight !== undefined ? { weight } : {}),
         defaultUnitPriceJPY: price,
         isActive: formData.isActive,
         updatedAt: new Date(),
@@ -256,6 +268,7 @@ export default function ItemsCatalog() {
       description: item.description ?? '',
       partNo: item.partNo ?? '',
       itemCode: item.itemCode ?? '',
+      weight: item.weight !== undefined ? String(item.weight) : '',
       defaultUnitPriceJPY: String(item.defaultUnitPriceJPY ?? 0),
       isActive: item.isActive,
     });
@@ -311,6 +324,7 @@ export default function ItemsCatalog() {
       item.itemName.toLowerCase().includes(q) ||
       (item.itemCode || '').toLowerCase().includes(q) ||
       (item.partNo || '').toLowerCase().includes(q) ||
+      String(item.weight ?? '').toLowerCase().includes(q) ||
       (item.description || '').toLowerCase().includes(q);
 
     const matchesStatus =
@@ -410,7 +424,7 @@ export default function ItemsCatalog() {
                     }
                   />
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div className="grid gap-2">
                     <Label htmlFor="partNo">Part No</Label>
                     <Input
@@ -428,6 +442,19 @@ export default function ItemsCatalog() {
                       value={formData.itemCode}
                       onChange={(e) =>
                         setFormData({ ...formData, itemCode: e.target.value })
+                      }
+                    />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label htmlFor="weight">Weight (kg)</Label>
+                    <Input
+                      id="weight"
+                      type="number"
+                      min={0}
+                      step="0.001"
+                      value={formData.weight}
+                      onChange={(e) =>
+                        setFormData({ ...formData, weight: e.target.value })
                       }
                     />
                   </div>
@@ -533,6 +560,7 @@ export default function ItemsCatalog() {
                     ['itemName', 'Item Name'],
                     ['partNo', 'Part No'],
                     ['itemCode', 'Item Code'],
+                    ['weight', 'Weight (kg)'],
                     ['description', 'Description'],
                     ['defaultUnitPriceJPY', 'Default JPY'],
                     ['status', 'Status'],
@@ -561,6 +589,9 @@ export default function ItemsCatalog() {
                     {columnVisibility.itemName && <TableHead>Item Name</TableHead>}
                     {columnVisibility.partNo && <TableHead>Part No</TableHead>}
                     {columnVisibility.itemCode && <TableHead>Item Code</TableHead>}
+                    {columnVisibility.weight && (
+                      <TableHead className="text-right">Weight (kg)</TableHead>
+                    )}
                     {columnVisibility.description && <TableHead>Description</TableHead>}
                     {columnVisibility.defaultUnitPriceJPY && (
                       <TableHead className="text-right">Default JPY</TableHead>
@@ -595,6 +626,11 @@ export default function ItemsCatalog() {
                         {columnVisibility.partNo && <TableCell>{item.partNo || '-'}</TableCell>}
                         {columnVisibility.itemCode && (
                           <TableCell>{item.itemCode || '-'}</TableCell>
+                        )}
+                        {columnVisibility.weight && (
+                          <TableCell className="text-right">
+                            {item.weight ?? '-'}
+                          </TableCell>
                         )}
                         {columnVisibility.description && (
                           <TableCell>{item.description || '-'}</TableCell>

@@ -15,6 +15,7 @@ export interface Invoice {
   customerId: string;
   customerName: string;
   totalCost?: number;
+  totalWeight?: number;
   totalJPY?: number;
   totalProfitJPY?: number;
   totalAmount: number;
@@ -32,6 +33,7 @@ export interface Invoice {
   markupValue?: number;
   itemsPerPage?: number;
   remarks?: string;
+  showWeight?: boolean;
   bankAccountId?: string;
   bankAccount?: BankAccountDetails;
   itemGroups?: InvoiceItemGroup[];
@@ -47,6 +49,8 @@ export interface InvoiceItem {
   description?: string;
   partNo?: string;
   itemCode?: string;
+  weight?: number;
+  totalWeight?: number;
   cost?: number;
   unitPriceJPY: number;
   markupMode?: 'percent' | 'fixed';
@@ -69,6 +73,7 @@ export interface InvoiceItemCatalog {
   description?: string;
   partNo?: string;
   itemCode?: string;
+  weight?: number;
   defaultUnitPriceJPY: number;
   isActive: boolean;
   createdAt: Date;

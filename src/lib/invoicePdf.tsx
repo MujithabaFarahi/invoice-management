@@ -111,22 +111,22 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
   colDesc: {
-    width: "58%",
+    width: "55%",
     borderRightWidth: 1,
     borderColor: "#111",
     paddingVertical: 4,
     paddingHorizontal: 4,
   },
   colQty: {
-    width: "8%",
+    width: "12%",
     borderRightWidth: 1,
     borderColor: "#111",
     paddingVertical: 4,
     paddingHorizontal: 3,
-    textAlign: "right",
+    textAlign: "center",
   },
   colUnit: {
-    width: "14%",
+    width: "13%",
     borderRightWidth: 1,
     borderColor: "#111",
     paddingVertical: 4,
@@ -285,8 +285,41 @@ const formatSymbolAmount = (value: number, currency: string) =>
       .replace(/^(-?)([^\d]+)\s*(\d)/, "$1$2 $3");
   };
 
+const formatWeight = (value: number) =>
+  `${new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 3,
+  }).format(value || 0)} kg`;
+
 const preserveLineBreaks = (value: string) =>
   (value || "").replace(/\\n/g, "\n");
+
+const toPdfFilename = (invoiceNo: string) => {
+  const safeName = (invoiceNo || "invoice")
+    .trim()
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, "_");
+
+  return `${safeName || "invoice"}.pdf`;
+};
+
+const createInvoicePdfFile = async (
+  invoice: Invoice,
+  metadata: InvoiceMetadataSettings | null,
+  options?: InvoicePdfOptions,
+) => {
+  const doc = (
+    <InvoicePdfDocument
+      invoice={invoice}
+      metadata={metadata}
+      customerAddress={options?.customerAddress}
+    />
+  );
+  const blob = await pdf(doc).toBlob();
+
+  return new File([blob], toPdfFilename(invoice.invoiceNo), {
+    type: "application/pdf",
+  });
+};
 
 const formatInvoiceDate = (date: Date) =>
   new Intl.DateTimeFormat("en-GB", {
@@ -421,11 +454,12 @@ const getPageRowUsage = (pageGroups: GroupChunk[]) =>
 const shouldMoveFooterToNextPage = (
   lastPageGroups: GroupChunk[],
   paymentTerms: string,
-  _bankAddress: string
+  _bankAddress: string,
+  showWeight: boolean,
 ) => {
   const pageRows = getPageRowUsage(lastPageGroups);
   const hasPaymentTerms = paymentTerms.trim().length > 0;
-  const threshold = hasPaymentTerms ? 16 : 19;
+  const threshold = hasPaymentTerms ? (showWeight ? 15 : 16) : showWeight ? 18 : 19;
   return pageRows > threshold;
 };
 
@@ -443,11 +477,22 @@ const InvoicePdfDocument = ({
   const pages = paginateGroupsByItems(invoice.itemGroups, itemsPerPage);
   const bankAccount = getInvoiceBankAccount(invoice, metadata);
   const paymentTerms = preserveLineBreaks(metadata?.bankNotes || "").trim();
+  const showWeight = invoice.showWeight === true;
   const needsDedicatedFooterPage = shouldMoveFooterToNextPage(
     pages[pages.length - 1] || [],
     paymentTerms,
-    preserveLineBreaks(bankAccount.bankAddress || "")
+    preserveLineBreaks(bankAccount.bankAddress || ""),
+    showWeight,
   );
+  const invoiceTotalWeight =
+    invoice.totalWeight ??
+    (invoice.itemGroups || [])
+      .flatMap((group) => group.items || [])
+      .reduce(
+        (sum, item) =>
+          sum + (item.totalWeight ?? (item.weight ?? 0) * (item.quantity ?? 0)),
+        0
+      );
   const renderPages = needsDedicatedFooterPage ? [...pages, []] : pages;
 
   return (
@@ -560,6 +605,22 @@ const InvoicePdfDocument = ({
                       </View>
                       <Text style={[styles.colQty, styles.rowCell]}>
                         {item.quantity ?? 0}
+                        {showWeight &&
+                          (() => {
+                            const itemTotalWeight =
+                              item.totalWeight ??
+                              (item.weight ?? 0) * (item.quantity ?? 0);
+
+                            if (!itemTotalWeight || itemTotalWeight <= 0) {
+                              return null;
+                            }
+
+                            return (
+                          <Text style={styles.descPartNo}>
+                                {` (${formatWeight(itemTotalWeight)})`}
+                          </Text>
+                            );
+                          })()}
                       </Text>
                       <Text style={[styles.colUnit, styles.rowCell]}>
                         {formatSymbolAmount(
@@ -581,6 +642,14 @@ const InvoicePdfDocument = ({
 
             {isLastPage && (
               <>
+                {showWeight && (
+                  <View style={styles.totalRow}>
+                    <Text style={styles.totalLabel}>Total Weight</Text>
+                    <Text style={styles.totalAmount}>
+                      {formatWeight(invoiceTotalWeight)}
+                    </Text>
+                  </View>
+                )}
                 <View style={styles.totalRow}>
                   <Text style={styles.totalLabel}>Total</Text>
                   <Text style={styles.totalAmount}>
@@ -667,20 +736,29 @@ const InvoicePdfDocument = ({
   );
 };
 
+export const previewInvoicePdf = async (
+  invoice: Invoice,
+  metadata: InvoiceMetadataSettings | null,
+  options?: InvoicePdfOptions,
+) => {
+  const file = await createInvoicePdfFile(invoice, metadata, options);
+  const url = URL.createObjectURL(file);
+  window.open(url, "_blank");
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+};
+
 export const downloadInvoicePdf = async (
   invoice: Invoice,
   metadata: InvoiceMetadataSettings | null,
   options?: InvoicePdfOptions,
 ) => {
-  const doc = (
-    <InvoicePdfDocument
-      invoice={invoice}
-      metadata={metadata}
-      customerAddress={options?.customerAddress}
-    />
-  );
-  const blob = await pdf(doc).toBlob();
-  const url = URL.createObjectURL(blob);
-  window.open(url, "_blank");
+  const file = await createInvoicePdfFile(invoice, metadata, options);
+  const url = URL.createObjectURL(file);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = file.name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 };
