@@ -114,7 +114,10 @@ export const getInvoiceItemsCatalog = async (
 export const addInvoiceCatalogItem = async (
   item: Omit<InvoiceItemCatalog, 'id'>
 ) => {
-  const docRef = await addDoc(collection(db, 'itemsCatalog'), item);
+  const docRef = await addDoc(
+    collection(db, 'itemsCatalog'),
+    stripUndefinedDeep(item)
+  );
   return docRef.id;
 };
 
@@ -122,7 +125,7 @@ export const updateInvoiceCatalogItem = async (
   id: string,
   data: Partial<InvoiceItemCatalog>
 ) => {
-  await updateDoc(doc(db, 'itemsCatalog', id), data);
+  await updateDoc(doc(db, 'itemsCatalog', id), stripUndefinedDeep(data));
 };
 
 export const deleteInvoiceCatalogItem = async (id: string) => {

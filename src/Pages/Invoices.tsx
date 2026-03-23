@@ -10,6 +10,7 @@ import {
   Trash2,
   Edit,
   Download,
+  Eye,
   CalendarIcon,
   MinusCircle,
   Save,
@@ -115,8 +116,8 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { db } from '@/Config/firebase';
 import { useNavigate } from 'react-router-dom';
-import { cn, getPaginationRange, toFixed2 } from '@/lib/utils';
-import { downloadInvoicePdf } from '@/lib/invoicePdf';
+import { cn, getPaginationRange, toFixed2, toFixed3 } from '@/lib/utils';
+import { downloadInvoicePdf, previewInvoicePdf } from '@/lib/invoicePdf';
 
 type MarkupMode = 'percent' | 'fixed';
 
@@ -128,6 +129,7 @@ type InvoiceItemFormRow = {
   description: string;
   partNo: string;
   itemCode: string;
+  weight: string;
   cost: string;
   quantity: string;
   markupMode?: MarkupMode;
@@ -159,6 +161,7 @@ const createEmptyItemRow = (
   description: '',
   partNo: '',
   itemCode: '',
+  weight: '',
   cost: '',
   quantity: '1',
 });
@@ -180,6 +183,10 @@ const getUnitPriceJPY = (cost: number, markupMode: MarkupMode, markupValue: numb
 
 const getUnitPrice = (unitPriceJPY: number, exchangeRate: number) => {
   return toFixed2(unitPriceJPY * exchangeRate);
+};
+
+const getTotalWeight = (weight: number, quantity: number) => {
+  return toFixed3(weight * quantity);
 };
 
 const getMarkupInput = (value?: string) =>
@@ -341,6 +348,7 @@ export default function Invoices() {
     itemsPerPage: '20',
     bankAccountId: '',
     remarks: '',
+    showWeight: false,
   });
   const [itemGroups, setItemGroups] = useState<InvoiceItemGroupForm[]>([
     createDefaultGroup(),
@@ -462,9 +470,15 @@ export default function Invoices() {
   }, [editingInvoice, formData.currency, isDialogOpen]);
 
   const activeCatalogItems = catalogItems.filter((item) => item.isActive);
-  const filteredCatalogItems = activeCatalogItems.filter((item) =>
-    item.itemName.toLowerCase().includes(catalogSearch.trim().toLowerCase())
-  );
+  const normalizedCatalogSearch = catalogSearch.trim().toLowerCase();
+  const filteredCatalogItems = activeCatalogItems.filter((item) => {
+    if (!normalizedCatalogSearch) return true;
+
+    return (
+      item.itemName.toLowerCase().includes(normalizedCatalogSearch) ||
+      (item.partNo || '').toLowerCase().includes(normalizedCatalogSearch)
+    );
+  });
 
   const exchangeRate = Math.max(0, toFixed4(formData.exchangeRate || 0));
   const invoiceMarkupValue = Math.max(0, toFixed2(formData.markupValue || 0));
@@ -500,6 +514,14 @@ export default function Invoices() {
       );
       const unitPriceJPY = getUnitPriceJPY(cost, markupMode, markupValue);
       const unitPrice = getUnitPrice(unitPriceJPY, exchangeRate);
+      const weightInput = row.weight.trim();
+      const parsedWeight = Number(weightInput);
+      const weight =
+        weightInput === '' || Number.isNaN(parsedWeight)
+          ? undefined
+          : Math.max(0, toFixed3(parsedWeight));
+      const totalWeight =
+        weight !== undefined ? getTotalWeight(weight, quantity) : undefined;
 
       const item: InvoiceItem = {
         lineNo: toLineNo(row.lineNo, index + 1),
@@ -508,6 +530,8 @@ export default function Invoices() {
         description: row.description.trim(),
         partNo: row.partNo.trim(),
         itemCode: row.itemCode.trim(),
+        weight,
+        totalWeight,
         cost,
         unitPriceJPY,
         markupMode: row.markupMode,
@@ -542,6 +566,11 @@ export default function Invoices() {
     computedItemGroups
       .flatMap((group) => group.items)
       .reduce((sum, item) => sum + (item.cost ?? 0) * (item.quantity ?? 0), 0)
+  );
+  const calculatedTotalWeight = toFixed3(
+    computedItemGroups
+      .flatMap((group) => group.items)
+      .reduce((sum, item) => sum + (item.totalWeight ?? 0), 0)
   );
   const calculatedTotalJPY =
     exchangeRate > 0 ? toFixed2(calculatedTotalAmount / exchangeRate) : 0;
@@ -586,6 +615,17 @@ export default function Invoices() {
     if (hasMissingCost) {
       toast.error('Error', {
         description: 'Cost is required for all invoice items with name',
+      });
+      return;
+    }
+    const hasInvalidWeight = itemRows.some(
+      (row) =>
+        row.weight.trim() !== '' &&
+        (Number.isNaN(Number(row.weight)) || Number(row.weight) < 0)
+    );
+    if (hasInvalidWeight) {
+      toast.error('Error', {
+        description: 'Weight should be zero or greater for all invoice items',
       });
       return;
     }
@@ -649,6 +689,9 @@ export default function Invoices() {
     const totalCost = shouldPreserveLegacyTotals
       ? toFixed2(editingInvoice?.totalCost ?? 0)
       : calculatedTotalCost;
+    const totalWeight = shouldPreserveLegacyTotals
+      ? editingInvoice?.totalWeight
+      : calculatedTotalWeight;
     const effectiveExchangeRate = exchangeRate;
     const effectiveCurrency = editingInvoice
       ? editingInvoice.currency
@@ -689,6 +732,7 @@ export default function Invoices() {
         customerName: customer.name,
         invoiceLink: formData.invoiceLink,
         totalCost,
+        totalWeight,
         totalJPY,
         totalProfitJPY,
         totalAmount,
@@ -705,6 +749,7 @@ export default function Invoices() {
         markupValue: invoiceMarkupValue,
         itemsPerPage,
         remarks: formData.remarks.trim(),
+        showWeight: formData.showWeight,
         bankAccountId: selectedBankAccount?.id,
         bankAccount: selectedBankAccount,
         itemGroups: computedItemCount > 0 ? computedItemGroups : undefined,
@@ -757,6 +802,7 @@ export default function Invoices() {
         itemsPerPage: '20',
         bankAccountId: defaultBankAccountId,
         remarks: '',
+        showWeight: false,
       });
       setItemGroups([createDefaultGroup()]);
       setItemRows([]);
@@ -813,6 +859,7 @@ export default function Invoices() {
       bankAccountId:
         invoice.bankAccountId || invoice.bankAccount?.id || defaultBankAccountId,
       remarks: invoice.remarks ?? '',
+      showWeight: invoice.showWeight === true,
     });
     setSubmitStatus(invoice.status === 'draft' ? 'draft' : 'pending');
     setItemGroups(groupsFromInvoice);
@@ -827,6 +874,7 @@ export default function Invoices() {
           description: item.description ?? '',
           partNo: item.partNo ?? '',
           itemCode: item.itemCode ?? '',
+          weight: item.weight !== undefined ? String(item.weight) : '',
           cost: String(item.cost ?? item.unitPriceJPY ?? 0),
           quantity: String(item.quantity ?? 1),
           markupMode: item.markupMode,
@@ -915,6 +963,7 @@ export default function Invoices() {
         description: catalogItem.description ?? '',
         partNo: catalogItem.partNo ?? '',
         itemCode: catalogItem.itemCode ?? '',
+        weight: catalogItem.weight !== undefined ? String(catalogItem.weight) : '',
         cost: String(catalogItem.defaultUnitPriceJPY ?? 0),
         quantity: '1',
       },
@@ -964,6 +1013,14 @@ export default function Invoices() {
       });
       return;
     }
+    const weightInput = row.weight.trim();
+    const weight = weightInput === '' ? undefined : toFixed3(weightInput);
+    if (weight !== undefined && (Number.isNaN(weight) || weight < 0)) {
+      toast.error('Error', {
+        description: 'Invalid weight for catalog save',
+      });
+      return;
+    }
 
     try {
       const id = await addInvoiceCatalogItem({
@@ -971,6 +1028,7 @@ export default function Invoices() {
         description: row.description.trim(),
         partNo: row.partNo.trim(),
         itemCode: row.itemCode.trim(),
+        ...(weight !== undefined ? { weight } : {}),
         defaultUnitPriceJPY,
         isActive: true,
         createdAt: new Date(),
@@ -1008,7 +1066,10 @@ export default function Invoices() {
     }
   };
 
-  const handleDownloadPdf = async (invoice: Invoice) => {
+  const handlePdfAction = async (
+    invoice: Invoice,
+    mode: 'preview' | 'download'
+  ) => {
     if (invoice.status === 'draft') {
       return;
     }
@@ -1019,7 +1080,11 @@ export default function Invoices() {
       ]);
       const customerAddress =
         customers.find((customer) => customer.id === fullInvoice.customerId)?.address || '';
-      await downloadInvoicePdf(fullInvoice, metadata, { customerAddress });
+      if (mode === 'download') {
+        await downloadInvoicePdf(fullInvoice, metadata, { customerAddress });
+      } else {
+        await previewInvoicePdf(fullInvoice, metadata, { customerAddress });
+      }
     } catch (error) {
       console.error('Error generating invoice PDF:', error);
       toast.error('Error', {
@@ -1212,11 +1277,22 @@ export default function Invoices() {
                 disabled={invoice.status === 'draft'}
                 onClick={(e) => {
                   e.stopPropagation();
-                  handleDownloadPdf(invoice);
+                  handlePdfAction(invoice, 'preview');
+                }}
+              >
+                <Eye className="text-primary" />
+                Preview PDF
+              </DropdownMenuItem>
+
+              <DropdownMenuItem
+                disabled={invoice.status === 'draft'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handlePdfAction(invoice, 'download');
                 }}
               >
                 <Download className="text-primary" />
-                Generate PDF
+                Download PDF
               </DropdownMenuItem>
 
               <DropdownMenuItem
@@ -1357,6 +1433,7 @@ export default function Invoices() {
                   itemsPerPage: '20',
                   bankAccountId: defaultBankAccountId,
                   remarks: '',
+                  showWeight: false,
                 });
                 setItemGroups([createDefaultGroup()]);
                 setItemRows([]);
@@ -1632,6 +1709,16 @@ export default function Invoices() {
                       placeholder="Payment terms or notes"
                     />
                   </div>
+                  <div className="flex items-center gap-2 md:col-span-3">
+                    <Checkbox
+                      id="showWeight"
+                      checked={formData.showWeight}
+                      onCheckedChange={(checked) =>
+                        setFormData({ ...formData, showWeight: checked === true })
+                      }
+                    />
+                    <Label htmlFor="showWeight">Show weight on invoice</Label>
+                  </div>
                 </div>
 
                 <div className="border rounded-md p-3 space-y-3">
@@ -1703,7 +1790,7 @@ export default function Invoices() {
                           <Input
                             value={catalogSearch}
                             onChange={(e) => setCatalogSearch(e.target.value)}
-                            placeholder="Search by item name..."
+                            placeholder="Search by item name or part no..."
                           />
                           <div
                             className="mt-2 max-h-64 overflow-y-auto overscroll-contain space-y-1"
@@ -1729,7 +1816,8 @@ export default function Invoices() {
                                   <div className="flex flex-col items-start">
                                     <span>{item.itemName}</span>
                                     <span className="text-xs text-muted-foreground">
-                                      {item.itemCode || '-'} | {item.partNo || '-'}
+                                      {item.itemCode || '-'} | {item.partNo || '-'} | Weight (kg):{' '}
+                                      {item.weight ?? '-'}
                                     </span>
                                   </div>
                                 </Button>
@@ -1758,14 +1846,32 @@ export default function Invoices() {
                             Group
                           </TableHead>
                           <TableHead className="w-[140px] min-w-[140px]">Item</TableHead>
-                          <TableHead className="min-w-44">Part / Code</TableHead>
-                          <TableHead className="min-w-30">Cost (JPY)</TableHead>
+                          <TableHead className="min-w-44">
+                            <span className="block leading-tight">Part /</span>
+                            <span className="block leading-tight">Code</span>
+                          </TableHead>
+                          <TableHead className="min-w-28">
+                            <span className="block leading-tight">Weight</span>
+                            <span className="block leading-tight">(kg)</span>
+                          </TableHead>
+                          <TableHead className="min-w-30">
+                            <span className="block leading-tight">Cost</span>
+                            <span className="block leading-tight">(JPY)</span>
+                          </TableHead>
                           <TableHead className="min-w-30">Markup</TableHead>
                           <TableHead className="min-w-30">
-                            Unit Price (JPY)
+                            <span className="block leading-tight">Unit Price</span>
+                            <span className="block leading-tight">(JPY)</span>
                           </TableHead>
                           <TableHead className="min-w-20">Qty</TableHead>
-                          <TableHead className="min-w-30">Unit Price</TableHead>
+                          <TableHead className="min-w-32">
+                            <span className="block leading-tight">Total Weight</span>
+                            <span className="block leading-tight">(kg)</span>
+                          </TableHead>
+                          <TableHead className="min-w-30">
+                            <span className="block leading-tight">Unit</span>
+                            <span className="block leading-tight">Price</span>
+                          </TableHead>
                           <TableHead className="min-w-30">Amount</TableHead>
                           <TableHead className="w-12"></TableHead>
                         </TableRow>
@@ -1773,7 +1879,7 @@ export default function Invoices() {
                       <TableBody>
                         {itemRows.length === 0 ? (
                           <TableRow>
-                            <TableCell colSpan={10} className="h-24 text-center">
+                            <TableCell colSpan={13} className="h-24 text-center">
                               No invoice items added yet. Use "Add from catalog" or
                               "Add Custom Item".
                             </TableCell>
@@ -1806,6 +1912,15 @@ export default function Invoices() {
                             unitPriceJPY,
                             exchangeRate
                           );
+                          const parsedWeight = Number(row.weight);
+                          const weight =
+                            row.weight.trim() === '' || Number.isNaN(parsedWeight)
+                              ? undefined
+                              : Math.max(0, toFixed3(parsedWeight));
+                          const lineTotalWeight =
+                            weight !== undefined
+                              ? getTotalWeight(weight, quantity)
+                              : undefined;
                           const lineAmount = toFixed2(calculatedUnitPrice * quantity);
 
                               return (
@@ -1900,6 +2015,20 @@ export default function Invoices() {
                               <TableCell>
                                 <Input
                                   type="number"
+                                  step="0.001"
+                                  min={0}
+                                  value={row.weight}
+                                  onChange={(e) =>
+                                    updateItemRow(index, {
+                                      weight: e.target.value,
+                                    })
+                                  }
+                                  placeholder="Weight (kg)"
+                                />
+                              </TableCell>
+                              <TableCell>
+                                <Input
+                                  type="number"
                                   step="0.01"
                                   min={0}
                                   value={row.cost}
@@ -1962,6 +2091,14 @@ export default function Invoices() {
                                 />
                               </TableCell>
                               <TableCell>
+                                {lineTotalWeight !== undefined
+                                  ? lineTotalWeight.toLocaleString('en-US', {
+                                      minimumFractionDigits: 0,
+                                      maximumFractionDigits: 3,
+                                    })
+                                  : '-'}
+                              </TableCell>
+                              <TableCell>
                                 {new Intl.NumberFormat('en-US', {
                                   style: 'currency',
                                   currency: formData.currency || 'USD',
@@ -2003,6 +2140,12 @@ export default function Invoices() {
                 <div className="flex justify-end">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3 w-full max-w-[560px]">
                     <div className="border rounded-md p-4 min-w-56 space-y-2">
+                      <p className="text-sm text-muted-foreground">
+                        Total Weight (kg): {calculatedTotalWeight.toLocaleString('en-US', {
+                          minimumFractionDigits: 0,
+                          maximumFractionDigits: 3,
+                        })}
+                      </p>
                       <p className="text-sm text-muted-foreground">Total Cost (JPY)</p>
                       <p className="text-2xl font-semibold">
                         {new Intl.NumberFormat('ja-JP', {

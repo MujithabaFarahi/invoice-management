@@ -8,6 +8,9 @@ export function cn(...inputs: ClassValue[]) {
 export const toFixed2 = (value: number | string): number =>
   +parseFloat(String(value)).toFixed(2);
 
+export const toFixed3 = (value: number | string): number =>
+  +parseFloat(String(value)).toFixed(3);
+
 export function getPaginationRange(
   current: number,
   total: number
