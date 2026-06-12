@@ -11,11 +11,15 @@ import type {
   Invoice,
   InvoiceItem,
   InvoiceMetadataSettings,
+  Quote,
 } from "@/Config/types";
 
 type InvoicePdfOptions = {
   customerAddress?: string;
 };
+
+type SalesDocument = Invoice | Quote;
+type SalesDocumentKind = "invoice" | "quote";
 
 const styles = StyleSheet.create({
   page: {
@@ -294,29 +298,53 @@ const formatWeight = (value: number) =>
 const preserveLineBreaks = (value: string) =>
   (value || "").replace(/\\n/g, "\n");
 
-const toPdfFilename = (invoiceNo: string) => {
-  const safeName = (invoiceNo || "invoice")
+const toPdfFilename = (documentNo: string, fallbackName: string) => {
+  const safeName = (documentNo || fallbackName)
     .trim()
-    .replace(/[<>:"/\\|?*\x00-\x1F]/g, "_");
+    .replace(/[<>:"/\\|?*]/g, "_");
 
-  return `${safeName || "invoice"}.pdf`;
+  return `${safeName || fallbackName}.pdf`;
 };
 
-const createInvoicePdfFile = async (
-  invoice: Invoice,
+const getDocumentNo = (document: SalesDocument) =>
+  "quoteNo" in document ? document.quoteNo : document.invoiceNo;
+
+const getDocumentLabels = (kind: SalesDocumentKind) =>
+  kind === "quote"
+    ? {
+        title: "QUOTATION",
+        fallbackName: "quote",
+        documentNo: "Quote No",
+        documentDate: "Quote Date",
+        billTo: "Quote To",
+      }
+    : {
+        title: "COMMERCIAL INVOICE",
+        fallbackName: "invoice",
+        documentNo: "Invoice No",
+        documentDate: "Invoice Date",
+        billTo: "Bill To",
+      };
+
+const createSalesDocumentPdfFile = async (
+  invoice: SalesDocument,
   metadata: InvoiceMetadataSettings | null,
+  kind: SalesDocumentKind,
   options?: InvoicePdfOptions,
 ) => {
   const doc = (
     <InvoicePdfDocument
       invoice={invoice}
       metadata={metadata}
+      kind={kind}
       customerAddress={options?.customerAddress}
     />
   );
   const blob = await pdf(doc).toBlob();
 
-  return new File([blob], toPdfFilename(invoice.invoiceNo), {
+  const labels = getDocumentLabels(kind);
+
+  return new File([blob], toPdfFilename(getDocumentNo(invoice), labels.fallbackName), {
     type: "application/pdf",
   });
 };
@@ -329,7 +357,7 @@ const formatInvoiceDate = (date: Date) =>
   }).format(date);
 
 const getInvoiceBankAccount = (
-  invoice: Invoice,
+  invoice: SalesDocument,
   metadata: InvoiceMetadataSettings | null,
 ) => {
   if (invoice.bankAccount) {
@@ -368,7 +396,7 @@ type GroupChunk = {
 };
 
 const paginateGroupsByItems = (
-  groups: Invoice["itemGroups"] | undefined,
+  groups: SalesDocument["itemGroups"] | undefined,
   itemsPerPage: number,
 ): GroupChunk[][] => {
   const sortedGroups =
@@ -466,12 +494,16 @@ const shouldMoveFooterToNextPage = (
 const InvoicePdfDocument = ({
   invoice,
   metadata,
+  kind,
   customerAddress,
 }: {
-  invoice: Invoice;
+  invoice: SalesDocument;
   metadata: InvoiceMetadataSettings | null;
+  kind: SalesDocumentKind;
   customerAddress?: string;
 }) => {
+  const labels = getDocumentLabels(kind);
+  const documentNo = getDocumentNo(invoice);
   const logoUrl = metadata?.logoUrl?.trim() || "/invoice-logo.png";
   const itemsPerPage = Math.max(1, Math.floor(invoice.itemsPerPage ?? 20));
   const pages = paginateGroupsByItems(invoice.itemGroups, itemsPerPage);
@@ -496,7 +528,7 @@ const InvoicePdfDocument = ({
   const renderPages = needsDedicatedFooterPage ? [...pages, []] : pages;
 
   return (
-    <Document title={invoice.invoiceNo || "Invoice"}>
+    <Document title={documentNo || labels.title}>
       {renderPages.map((pageGroups, pageIndex) => {
         const isLastPage = pageIndex === renderPages.length - 1;
         const pageNo = pageIndex + 1;
@@ -528,22 +560,22 @@ const InvoicePdfDocument = ({
             <View style={styles.headerDivider} />
 
             <View style={styles.titleRow}>
-              <Text style={styles.title}>COMMERCIAL INVOICE</Text>
+              <Text style={styles.title}>{labels.title}</Text>
             </View>
 
             <View style={styles.metaBlock}>
               <View style={styles.metaTopRow}>
                 <Text style={styles.metaText}>
-                  Invoice No: {invoice.invoiceNo}
+                  {labels.documentNo}: {documentNo}
                 </Text>
                 <Text style={styles.metaDate}>
-                  Invoice Date: {formatInvoiceDate(invoice.date)}
+                  {labels.documentDate}: {formatInvoiceDate(invoice.date)}
                 </Text>
               </View>
               {pageIndex === 0 && (
                 <>
                   <Text style={styles.metaText}>
-                    Bill To: {invoice.customerName}
+                    {labels.billTo}: {invoice.customerName}
                   </Text>
                   <Text style={styles.metaText}>
                     Address:{" "}
@@ -741,7 +773,7 @@ export const previewInvoicePdf = async (
   metadata: InvoiceMetadataSettings | null,
   options?: InvoicePdfOptions,
 ) => {
-  const file = await createInvoicePdfFile(invoice, metadata, options);
+  const file = await createSalesDocumentPdfFile(invoice, metadata, "invoice", options);
   const url = URL.createObjectURL(file);
   window.open(url, "_blank");
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
@@ -752,7 +784,34 @@ export const downloadInvoicePdf = async (
   metadata: InvoiceMetadataSettings | null,
   options?: InvoicePdfOptions,
 ) => {
-  const file = await createInvoicePdfFile(invoice, metadata, options);
+  const file = await createSalesDocumentPdfFile(invoice, metadata, "invoice", options);
+  const url = URL.createObjectURL(file);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = file.name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+};
+
+export const previewQuotePdf = async (
+  quote: Quote,
+  metadata: InvoiceMetadataSettings | null,
+  options?: InvoicePdfOptions,
+) => {
+  const file = await createSalesDocumentPdfFile(quote, metadata, "quote", options);
+  const url = URL.createObjectURL(file);
+  window.open(url, "_blank");
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+};
+
+export const downloadQuotePdf = async (
+  quote: Quote,
+  metadata: InvoiceMetadataSettings | null,
+  options?: InvoicePdfOptions,
+) => {
+  const file = await createSalesDocumentPdfFile(quote, metadata, "quote", options);
   const url = URL.createObjectURL(file);
   const link = document.createElement("a");
   link.href = url;

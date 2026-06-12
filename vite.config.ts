@@ -11,5 +11,19 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  server: {
+    proxy: {
+      '/api/exchange-rate': {
+        target: 'https://api.frankfurter.app',
+        changeOrigin: true,
+        rewrite: (requestPath) => {
+          const url = new URL(requestPath, 'http://localhost');
+          const to = url.searchParams.get('to') || '';
+          const date = url.searchParams.get('date') || 'latest';
+          return `/${date}?from=JPY&to=${encodeURIComponent(to)}`;
+        },
+      },
+    },
+  },
   // base: process.env.VITE_BASE_PATH || '/invoice-management',
 });

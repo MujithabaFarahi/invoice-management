@@ -30,6 +30,7 @@ import { toast } from 'sonner';
 const navigation = [
   { name: 'Dashboard', href: '/', icon: Home },
   { name: 'Customers', href: '/customers', icon: Users },
+  { name: 'Quotes', href: '/quotes', icon: FileText },
   { name: 'Invoices', href: '/invoices', icon: FileText },
   { name: 'Items Catalog', href: '/items-catalog', icon: Package },
   { name: 'Payments', href: '/payments', icon: CreditCard },

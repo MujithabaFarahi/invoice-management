@@ -39,6 +39,38 @@ export interface Invoice {
   itemGroups?: InvoiceItemGroup[];
   templateVersion?: string;
   documentSource?: 'legacy' | 'system';
+  sourceQuoteId?: string;
+  sourceQuoteNo?: string;
+  createdAt: Date;
+}
+
+export interface Quote {
+  id: string;
+  quoteNo: string;
+  customerId: string;
+  customerName: string;
+  totalCost?: number;
+  totalWeight?: number;
+  totalJPY?: number;
+  totalProfitJPY?: number;
+  totalAmount: number;
+  currency: string;
+  quoteLink?: string;
+  status: 'draft' | 'pending' | 'sent';
+  date: Date;
+  exchangeRate?: number;
+  markupMode?: 'percent' | 'fixed';
+  markupValue?: number;
+  itemsPerPage?: number;
+  remarks?: string;
+  showWeight?: boolean;
+  bankAccountId?: string;
+  bankAccount?: BankAccountDetails;
+  itemGroups?: InvoiceItemGroup[];
+  templateVersion?: string;
+  documentSource?: 'legacy' | 'system';
+  invoiceId?: string;
+  invoiceNo?: string;
   createdAt: Date;
 }
 

@@ -116,8 +116,9 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { db } from '@/Config/firebase';
 import { useNavigate } from 'react-router-dom';
-import { cn, getPaginationRange, toFixed2, toFixed3 } from '@/lib/utils';
+import { cn, getPaginationRange, toFixed2, toFixed3, toFixed4 } from '@/lib/utils';
 import { downloadInvoicePdf, previewInvoicePdf } from '@/lib/invoicePdf';
+import { fetchJpyExchangeRate } from '@/lib/exchangeRate';
 
 type MarkupMode = 'percent' | 'fixed';
 
@@ -191,8 +192,6 @@ const getTotalWeight = (weight: number, quantity: number) => {
 
 const getMarkupInput = (value?: string) =>
   value && value.trim() !== '' ? value : undefined;
-const toFixed4 = (value: number | string): number =>
-  +parseFloat(String(value)).toFixed(4);
 
 const normalizeCatalogField = (value?: string) => (value || '').trim().toLowerCase();
 
@@ -397,17 +396,7 @@ export default function Invoices() {
 
     try {
       setIsRateLoading(true);
-      const response = await fetch(
-        `https://api.frankfurter.app/latest?from=JPY&to=${currencyCode}`
-      );
-      if (!response.ok) {
-        throw new Error(`Exchange API failed: ${response.status}`);
-      }
-
-      const data = (await response.json()) as {
-        rates?: Record<string, number>;
-      };
-      const rate = data.rates?.[currencyCode];
+      const rate = await fetchJpyExchangeRate(currencyCode);
       if (!rate) {
         throw new Error('Rate not available');
       }
@@ -435,21 +424,7 @@ export default function Invoices() {
     }
 
     try {
-      const dateKey = format(invoiceDate, 'yyyy-MM-dd');
-      const response = await fetch(
-        `https://api.frankfurter.app/${dateKey}?from=JPY&to=${currencyCode}`
-      );
-      if (!response.ok) {
-        throw new Error(`Exchange API failed: ${response.status}`);
-      }
-      const data = (await response.json()) as {
-        rates?: Record<string, number>;
-      };
-      const rate = data.rates?.[currencyCode];
-      if (!rate) {
-        return null;
-      }
-      return toFixed4(rate);
+      return await fetchJpyExchangeRate(currencyCode, invoiceDate);
     } catch (error) {
       console.error('Error fetching historical exchange rate:', error);
       return null;
