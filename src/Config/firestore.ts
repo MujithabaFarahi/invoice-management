@@ -22,6 +22,7 @@ import type {
   InvoiceMetadataSettings,
   Payment,
   PaymentAllocation,
+  Quote,
 } from './types';
 import { db } from './firebase';
 import { getCountFromServer } from 'firebase/firestore';
@@ -340,6 +341,63 @@ export const deleteInvoice = async (id: string) => {
 
   // 2. Delete invoice
   await deleteDoc(invoiceRef);
+};
+
+// Quote operations
+export const addQuote = async (quote: Omit<Quote, 'id'>) => {
+  const docRef = await addDoc(collection(db, 'quotes'), stripUndefinedDeep(quote));
+  return docRef.id;
+};
+
+export const getQuotes = async (): Promise<Quote[]> => {
+  const querySnapshot = await getDocs(collection(db, 'quotes'));
+
+  return querySnapshot.docs
+    .map((doc) => {
+      const data = doc.data();
+      const date = data.date?.toDate ? toJapanDate(data.date.toDate()) : new Date();
+      const createdAt = data.createdAt?.toDate
+        ? data.createdAt.toDate()
+        : new Date(0);
+
+      return {
+        id: doc.id,
+        ...data,
+        date,
+        createdAt,
+      } as Quote;
+    })
+    .sort((a, b) => {
+      const dateDiff = b.date.getTime() - a.date.getTime();
+      if (dateDiff !== 0) return dateDiff;
+      return b.createdAt.getTime() - a.createdAt.getTime();
+    });
+};
+
+export const getQuoteById = async (quoteId: string): Promise<Quote> => {
+  const quoteRef = doc(db, 'quotes', quoteId);
+  const quoteSnap = await getDoc(quoteRef);
+
+  if (!quoteSnap.exists()) {
+    throw new Error('Quote not found');
+  }
+
+  const data = quoteSnap.data();
+
+  return {
+    id: quoteSnap.id,
+    ...data,
+    date: toJapanDate(data.date.toDate()),
+    createdAt: data.createdAt.toDate(),
+  } as Quote;
+};
+
+export const updateQuote = async (id: string, data: Partial<Quote>) => {
+  await updateDoc(doc(db, 'quotes', id), stripUndefinedDeep(data));
+};
+
+export const deleteQuote = async (id: string) => {
+  await deleteDoc(doc(db, 'quotes', id));
 };
 
 // Payment operations

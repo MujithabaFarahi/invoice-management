@@ -11,6 +11,9 @@ export const toFixed2 = (value: number | string): number =>
 export const toFixed3 = (value: number | string): number =>
   +parseFloat(String(value)).toFixed(3);
 
+export const toFixed4 = (value: number | string): number =>
+  +parseFloat(String(value)).toFixed(4);
+
 export function getPaginationRange(
   current: number,
   total: number
