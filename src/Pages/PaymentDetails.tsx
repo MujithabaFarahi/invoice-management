@@ -1,9 +1,11 @@
+import { compareInvoices, newestLinkedFirst } from '@/lib/listOrder';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import {
+  getInvoiceById,
   getPaymentAllocations,
   getPaymentById,
   toJapanMidnight,
@@ -39,6 +41,15 @@ import {
   fetchPayments,
 } from '@/redux/features/paymentSlice';
 
+async function loadAllocations(paymentId: string) {
+  return newestLinkedFirst(
+    await getPaymentAllocations(paymentId),
+    'invoiceId',
+    getInvoiceById,
+    compareInvoices
+  );
+}
+
 export default function PaymentDetails() {
   const dispatch = useDispatch<AppDispatch>();
   const [editing, setEditing] = useState(false);
@@ -62,7 +73,7 @@ export default function PaymentDetails() {
 
     const fetchData = async () => {
       try {
-        const data = await getPaymentAllocations(paymentId);
+        const data = await loadAllocations(paymentId);
         const payment = await getPaymentById(paymentId);
         setPayment(payment);
         setEditablePaymentDate(payment.paymentDate || payment.date);
@@ -323,7 +334,7 @@ export default function PaymentDetails() {
                       dispatch(fetchInvoices());
                       dispatch(fetchCurrencies());
                       try {
-                        setAllocations(await getPaymentAllocations(saved.id));
+                        setAllocations(await loadAllocations(saved.id));
                       } catch {
                         window.location.reload();
                         return;

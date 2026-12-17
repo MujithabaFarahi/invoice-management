@@ -1314,7 +1314,7 @@ export default function Invoices() {
   ];
 
   const [sorting, setSorting] = React.useState<SortingState>([
-    { id: 'date', desc: false },
+    { id: 'date', desc: true },
   ]);
   const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>(
     []

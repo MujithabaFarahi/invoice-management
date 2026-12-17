@@ -491,7 +491,7 @@ export default function Payments() {
   ];
 
   const [sorting, setSorting] = useState<SortingState>([
-    { id: 'paymentDate', desc: false },
+    { id: 'paymentDate', desc: true },
   ]);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({});
