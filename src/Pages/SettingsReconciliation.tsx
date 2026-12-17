@@ -33,13 +33,25 @@ type ReconciliationIssue = {
   actualLocal: number;
 };
 
+const assigned = (p: Payment) => ({
+  foreignBankCharge: toFixed2(
+    (p.foreignBankCharge || 0) - (p.unassignedForeign ?? 0)
+  ),
+  localBankCharge: toFixed2(
+    (p.localBankCharge || 0) - (p.unassignedLocal ?? 0)
+  ),
+});
 const isClose = (a: number, b: number) => Math.abs(a - b) <= 0.01;
 
 const sumCharges = (rows: ChargePair[]): ChargePair =>
   rows.reduce(
     (acc, row) => ({
-      foreignBankCharge: toFixed2(acc.foreignBankCharge + (row.foreignBankCharge || 0)),
-      localBankCharge: toFixed2(acc.localBankCharge + (row.localBankCharge || 0)),
+      foreignBankCharge: toFixed2(
+        acc.foreignBankCharge + (row.foreignBankCharge || 0)
+      ),
+      localBankCharge: toFixed2(
+        acc.localBankCharge + (row.localBankCharge || 0)
+      ),
     }),
     { foreignBankCharge: 0, localBankCharge: 0 }
   );
@@ -96,7 +108,9 @@ export default function SettingsReconciliationPage() {
         foreignBankCharge: toFixed2(
           current.foreignBankCharge + (alloc.foreignBankCharge || 0)
         ),
-        localBankCharge: toFixed2(current.localBankCharge + (alloc.localBankCharge || 0)),
+        localBankCharge: toFixed2(
+          current.localBankCharge + (alloc.localBankCharge || 0)
+        ),
       });
     });
 
@@ -107,15 +121,18 @@ export default function SettingsReconciliationPage() {
         localBankCharge: 0,
       };
       if (
-        !isClose(payment.foreignBankCharge || 0, allocTotals.foreignBankCharge) ||
-        !isClose(payment.localBankCharge || 0, allocTotals.localBankCharge)
+        !isClose(
+          assigned(payment).foreignBankCharge,
+          allocTotals.foreignBankCharge
+        ) ||
+        !isClose(assigned(payment).localBankCharge, allocTotals.localBankCharge)
       ) {
         issues.push({
           id: payment.id,
           label: payment.paymentNo || payment.id,
-          expectedForeign: payment.foreignBankCharge || 0,
+          expectedForeign: assigned(payment).foreignBankCharge,
           actualForeign: allocTotals.foreignBankCharge,
-          expectedLocal: payment.localBankCharge || 0,
+          expectedLocal: assigned(payment).localBankCharge,
           actualLocal: allocTotals.localBankCharge,
         });
       }
@@ -136,7 +153,9 @@ export default function SettingsReconciliationPage() {
         foreignBankCharge: toFixed2(
           current.foreignBankCharge + (alloc.foreignBankCharge || 0)
         ),
-        localBankCharge: toFixed2(current.localBankCharge + (alloc.localBankCharge || 0)),
+        localBankCharge: toFixed2(
+          current.localBankCharge + (alloc.localBankCharge || 0)
+        ),
       });
     });
 
@@ -147,7 +166,10 @@ export default function SettingsReconciliationPage() {
         localBankCharge: 0,
       };
       if (
-        !isClose(invoice.foreignBankCharge || 0, allocTotals.foreignBankCharge) ||
+        !isClose(
+          invoice.foreignBankCharge || 0,
+          allocTotals.foreignBankCharge
+        ) ||
         !isClose(invoice.localBankCharge || 0, allocTotals.localBankCharge)
       ) {
         issues.push({
@@ -169,13 +191,14 @@ export default function SettingsReconciliationPage() {
     const invoiceIds = new Set(invoices.map((invoice) => invoice.id));
 
     return allocations.filter(
-      (alloc) => !paymentIds.has(alloc.paymentId) || !invoiceIds.has(alloc.invoiceId)
+      (alloc) =>
+        !paymentIds.has(alloc.paymentId) || !invoiceIds.has(alloc.invoiceId)
     );
   }, [allocations, invoices, payments]);
 
   const totals = useMemo(() => {
     const invoiceTotals = sumCharges(invoices);
-    const paymentTotals = sumCharges(payments);
+    const paymentTotals = sumCharges(payments.map(assigned));
     const allocationTotals = sumCharges(allocations);
 
     return {
@@ -183,11 +206,20 @@ export default function SettingsReconciliationPage() {
       paymentTotals,
       allocationTotals,
       isForeignMatched:
-        isClose(invoiceTotals.foreignBankCharge, paymentTotals.foreignBankCharge) &&
-        isClose(invoiceTotals.foreignBankCharge, allocationTotals.foreignBankCharge),
+        isClose(
+          invoiceTotals.foreignBankCharge,
+          paymentTotals.foreignBankCharge
+        ) &&
+        isClose(
+          invoiceTotals.foreignBankCharge,
+          allocationTotals.foreignBankCharge
+        ),
       isLocalMatched:
         isClose(invoiceTotals.localBankCharge, paymentTotals.localBankCharge) &&
-        isClose(invoiceTotals.localBankCharge, allocationTotals.localBankCharge),
+        isClose(
+          invoiceTotals.localBankCharge,
+          allocationTotals.localBankCharge
+        ),
     };
   }, [allocations, invoices, payments]);
 
@@ -205,7 +237,9 @@ export default function SettingsReconciliationPage() {
           <CardTitle>FBC / LBC Reconciliation</CardTitle>
         </CardHeader>
         <CardContent>
-          <p className="text-muted-foreground">Loading reconciliation data...</p>
+          <p className="text-muted-foreground">
+            Loading reconciliation data...
+          </p>
         </CardContent>
       </Card>
     );
@@ -218,8 +252,8 @@ export default function SettingsReconciliationPage() {
           <div className="space-y-1">
             <CardTitle>FBC / LBC Reconciliation</CardTitle>
             <p className="text-sm text-muted-foreground">
-              Checks whether charges are aligned across invoices, payments, and
-              payment allocations.
+              Compares assigned charges across payments, allocations and
+              invoices. Unassigned fees stay on the payment.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -244,7 +278,7 @@ export default function SettingsReconciliationPage() {
             </p>
           </div>
           <div className="rounded-md border p-3">
-            <p className="text-muted-foreground">Total FBC (Payments)</p>
+            <p className="text-muted-foreground">Assigned FBC (Payments)</p>
             <p className="font-semibold">
               {formatCurrency(totals.paymentTotals.foreignBankCharge)}
             </p>
@@ -262,7 +296,7 @@ export default function SettingsReconciliationPage() {
             </p>
           </div>
           <div className="rounded-md border p-3">
-            <p className="text-muted-foreground">Total LBC (Payments)</p>
+            <p className="text-muted-foreground">Assigned LBC (Payments)</p>
             <p className="font-semibold">
               {formatCurrency(totals.paymentTotals.localBankCharge)}
             </p>
@@ -282,7 +316,9 @@ export default function SettingsReconciliationPage() {
         </CardHeader>
         <CardContent>
           {paymentIssues.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No mismatches found.</p>
+            <p className="text-sm text-muted-foreground">
+              No mismatches found.
+            </p>
           ) : (
             <Table>
               <TableHeader>
@@ -324,7 +360,9 @@ export default function SettingsReconciliationPage() {
         </CardHeader>
         <CardContent>
           {invoiceIssues.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No mismatches found.</p>
+            <p className="text-sm text-muted-foreground">
+              No mismatches found.
+            </p>
           ) : (
             <Table>
               <TableHeader>
@@ -366,7 +404,9 @@ export default function SettingsReconciliationPage() {
         </CardHeader>
         <CardContent>
           {orphanAllocations.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No orphan allocations.</p>
+            <p className="text-sm text-muted-foreground">
+              No orphan allocations.
+            </p>
           ) : (
             <Table>
               <TableHeader>

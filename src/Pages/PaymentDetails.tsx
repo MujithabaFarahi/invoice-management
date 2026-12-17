@@ -17,21 +17,45 @@ import {
   CardDescription,
   CardTitle,
 } from '@/components/ui/card';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover';
 import { Calendar } from '@/components/ui/calendar';
 import { format } from 'date-fns';
 import { db } from '@/Config/firebase';
 import { doc, updateDoc } from 'firebase/firestore';
 
+import AllocationEditor from '@/components/AllocationEditor';
+import { round, type Split } from '@/lib/allocations';
+import { writePayment } from '@/Config/paymentWrites';
+import { useDispatch } from 'react-redux';
+import type { AppDispatch } from '@/redux/store/store';
+import { fetchInvoices } from '@/redux/features/invoiceSlice';
+import {
+  fetchCurrencies,
+  updatePaymentInList,
+  fetchPayments,
+} from '@/redux/features/paymentSlice';
+
 export default function PaymentDetails() {
+  const dispatch = useDispatch<AppDispatch>();
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [splits, setSplits] = useState<Split[]>([]);
   const navigate = useNavigate();
   const { id: paymentId } = useParams();
   const [allocations, setAllocations] = useState<PaymentAllocation[]>([]);
   const [payment, setPayment] = useState<Payment | null>(null);
   const [loading, setLoading] = useState(true);
   const [savingDates, setSavingDates] = useState(false);
-  const [editablePaymentDate, setEditablePaymentDate] = useState<Date>(new Date());
-  const [editableCreditDate, setEditableCreditDate] = useState<Date>(new Date());
+  const [editablePaymentDate, setEditablePaymentDate] = useState<Date>(
+    new Date()
+  );
+  const [editableCreditDate, setEditableCreditDate] = useState<Date>(
+    new Date()
+  );
 
   useEffect(() => {
     if (!paymentId) return;
@@ -83,6 +107,7 @@ export default function PaymentDetails() {
         date: editableCreditDate,
       });
 
+      dispatch(fetchPayments());
       toast.success('Dates updated successfully');
     } catch (error) {
       console.error('Error updating payment dates:', error);
@@ -214,7 +239,9 @@ export default function PaymentDetails() {
                   {new Intl.NumberFormat('en-US', {
                     style: 'currency',
                     currency: 'JPY',
-                  }).format(payment.amountInJPY + (payment.localBankCharge || 0))}
+                  }).format(
+                    payment.amountInJPY + (payment.localBankCharge || 0)
+                  )}
                 </p>
               </div>
               <div>
@@ -248,70 +275,176 @@ export default function PaymentDetails() {
 
       <Card className="mt-6">
         <CardContent>
-          <CardTitle className="text-lg font-semibold mb-4">
-            Allocations
-          </CardTitle>
-          <div>
-            {allocations.length === 0 ? (
-              <p className="text-muted-foreground">No allocations found.</p>
-            ) : (
-              <div className="grid md:grid-cols-2 gap-4">
-                {allocations.map((allocation) => (
-                  <div
-                    key={allocation.id}
-                    className="border p-4 rounded-md shadow-sm"
+          {payment && (
+            <>
+              <div className="flex justify-between gap-2 items-center mb-3">
+                <CardTitle>Allocations</CardTitle>
+                {!editing && (
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      setSplits(
+                        allocations.map(
+                          ({
+                            invoiceId,
+                            allocatedAmount,
+                            foreignBankCharge,
+                            localBankCharge,
+                          }) => ({
+                            invoiceId,
+                            allocatedAmount,
+                            foreignBankCharge: foreignBankCharge ?? 0,
+                            localBankCharge: localBankCharge ?? 0,
+                          })
+                        )
+                      );
+                      setEditing(true);
+                    }}
                   >
-                    <div className="flex justify-between items-center mb-2">
-                      <span className="text-sm font-medium">
-                        Invoice No: {allocation.invoiceNo ?? 'N/A'}
-                      </span>
-                      <span
-                        onClick={() => {
-                          navigate(`/invoices/${allocation.invoiceId}`);
-                        }}
-                        className="text-xs text-muted-foreground hover:scale-105 cursor-pointer"
-                      >
-                        Invoice ID: {allocation.invoiceId}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 gap-4">
-                      <div>
-                        <Label className="text-sm mb-1">Allocated Amount</Label>
-
-                        <div className="grid gap-2 grid-cols-2">
-                          <p className="bg-muted p-1 rounded-md border border-muted-foreground min-w-24 flex justify-center">
-                            {new Intl.NumberFormat('ja-JP', {
-                              style: 'currency',
-                              currency: payment?.currency || 'JPY',
-                            }).format(allocation.allocatedAmount)}{' '}
-                          </p>
-
-                          <p className="bg-muted p-1 rounded-md min-w-24 flex justify-center">
-                            {new Intl.NumberFormat('ja-JP', {
-                              style: 'currency',
-                              currency: 'JPY',
-                            }).format(allocation.recievedJPY)}{' '}
-                          </p>
-                        </div>
-                        <p className="text-xs text-muted-foreground mt-2">
-                          EX Rate: {allocation.exchangeRate || 0} | FBC:{' '}
-                          {new Intl.NumberFormat('ja-JP', {
-                            style: 'currency',
-                            currency: payment?.currency || 'JPY',
-                          }).format(allocation.foreignBankCharge || 0)}{' '}
-                          | LBC:{' '}
-                          {new Intl.NumberFormat('ja-JP', {
-                            style: 'currency',
-                            currency: 'JPY',
-                          }).format(allocation.localBankCharge || 0)}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                ))}
+                    Edit allocations
+                  </Button>
+                )}
               </div>
-            )}
-          </div>
+              {editing ? (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (saving) return;
+                    setSaving(true);
+                    try {
+                      const saved = await writePayment(
+                        'edit',
+                        payment,
+                        splits,
+                        allocations
+                      );
+                      setPayment(saved);
+                      dispatch(updatePaymentInList(saved));
+                      dispatch(fetchInvoices());
+                      dispatch(fetchCurrencies());
+                      try {
+                        setAllocations(await getPaymentAllocations(saved.id));
+                      } catch {
+                        window.location.reload();
+                        return;
+                      }
+                      setEditing(false);
+                      toast.success('Allocations updated', { position: 'top-center' });
+                    } catch (error) {
+                      toast.error(
+                        error instanceof Error
+                          ? error.message
+                          : 'Could not update allocations'
+                      );
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                >
+                  <fieldset disabled={saving}>
+                    <AllocationEditor
+                      customerId={payment.customerId}
+                      currency={payment.currency}
+                      funds={payment}
+                      splits={splits}
+                      original={allocations}
+                      onChange={setSplits}
+                    />
+                    <div className="flex justify-end gap-2 mt-4">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setEditing(false)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button type="submit" isLoading={saving}>
+                        Save allocations
+                      </Button>
+                    </div>
+                  </fieldset>
+                </form>
+              ) : (
+                <div>
+                  <p className="text-sm mb-2">
+                    Allocated {payment.allocatedAmount} · Unallocated{' '}
+                    {round(payment.amount - payment.allocatedAmount)}{' '}
+                    {payment.currency}
+                  </p>
+                  <p className="text-sm text-muted-foreground mb-4">
+                    Unassigned charges · Foreign{' '}
+                    {payment.unassignedForeign ?? 0} {payment.currency} · Local
+                    ¥{payment.unassignedLocal ?? 0}
+                  </p>
+                  {allocations.length === 0 ? (
+                    <p className="text-muted-foreground">
+                      No allocations found.
+                    </p>
+                  ) : (
+                    <div className="grid md:grid-cols-2 gap-4">
+                      {allocations.map((allocation) => (
+                        <div
+                          key={allocation.id}
+                          className="border p-4 rounded-md shadow-sm"
+                        >
+                          <div className="flex justify-between items-center mb-2">
+                            <span className="text-sm font-medium">
+                              Invoice No: {allocation.invoiceNo ?? 'N/A'}
+                            </span>
+                            <span
+                              onClick={() => {
+                                navigate(`/invoices/${allocation.invoiceId}`);
+                              }}
+                              className="text-xs text-muted-foreground hover:scale-105 cursor-pointer"
+                            >
+                              Invoice ID: {allocation.invoiceId}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 gap-4">
+                            <div>
+                              <Label className="text-sm mb-1">
+                                Allocated Amount
+                              </Label>
+
+                              <div className="grid gap-2 grid-cols-2">
+                                <p className="bg-muted p-1 rounded-md border border-muted-foreground min-w-24 flex justify-center">
+                                  {new Intl.NumberFormat('ja-JP', {
+                                    style: 'currency',
+                                    currency: payment?.currency || 'JPY',
+                                  }).format(allocation.allocatedAmount)}{' '}
+                                </p>
+
+                                <p className="bg-muted p-1 rounded-md min-w-24 flex justify-center">
+                                  {new Intl.NumberFormat('ja-JP', {
+                                    style: 'currency',
+                                    currency: 'JPY',
+                                  }).format(allocation.recievedJPY)}{' '}
+                                </p>
+                              </div>
+                              <p className="text-xs text-muted-foreground mt-2">
+                                EX Rate: {allocation.exchangeRate || 0} | FBC:{' '}
+                                {new Intl.NumberFormat('ja-JP', {
+                                  style: 'currency',
+                                  currency: payment?.currency || 'JPY',
+                                }).format(
+                                  allocation.foreignBankCharge || 0
+                                )}{' '}
+                                | LBC:{' '}
+                                {new Intl.NumberFormat('ja-JP', {
+                                  style: 'currency',
+                                  currency: 'JPY',
+                                }).format(allocation.localBankCharge || 0)}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}{' '}
+            </>
+          )}
         </CardContent>
       </Card>
     </div>
