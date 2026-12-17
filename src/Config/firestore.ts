@@ -1,5 +1,7 @@
 import {
   collection,
+  runTransaction,
+  type Transaction,
   addDoc,
   getDocs,
   doc,
@@ -163,28 +165,72 @@ export const saveInvoiceMetadataSettings = async (
 };
 
 // Invoice operations
-export const addInvoice = async (invoice: Omit<Invoice, 'id'>) => {
-  const sanitizedInvoice = stripUndefinedDeep(invoice);
-  const invoiceAmount = invoice.totalAmount;
-
-  const currencyQuery = query(
-    collection(db, 'currencies'),
-    where('code', '==', invoice.currency)
-  );
-  const currencySnap = await getDocs(currencyQuery);
-  if (!currencySnap.empty) {
-    const currencyDoc = currencySnap.docs[0];
-    const currentAmountDue = currencyDoc.data().amountDue || 0;
-    const currentTotalAmount = currencyDoc.data().totalAmount || 0;
-    await updateDoc(currencyDoc.ref, {
-      amountDue: toFixed2(currentAmountDue + invoiceAmount),
-      totalAmount: toFixed2(currentTotalAmount + invoiceAmount),
-    });
+// Allocations own amountPaid. Invoice edits change billed and outstanding
+// amounts by the same delta, including drafts as in the original create flow.
+async function adjustInvoiceTotals(
+  tx: Transaction,
+  changes: [string, number][]
+) {
+  const deltas = new Map<string, number>();
+  for (const [code, amount] of changes) {
+    if (!code || !Number.isFinite(amount))
+      throw new Error('Invalid invoice total or currency.');
+    deltas.set(code, toFixed2((deltas.get(code) ?? 0) + amount));
   }
 
-  const docRef = await addDoc(collection(db, 'invoices'), sanitizedInvoice);
+  // Currency documents use generated IDs. Resolve by code, then read their
+  // current values transactionally before scheduling either side of a move.
+  const updates = await Promise.all(
+    [...deltas]
+      .filter(([, delta]) => delta !== 0)
+      .map(async ([code, delta]) => {
+        const matches = await getDocs(
+          query(collection(db, 'currencies'), where('code', '==', code))
+        );
+        if (matches.size !== 1)
+          throw new Error(`Check the ${code} currency record.`);
+        const snapshot = await tx.get(matches.docs[0].ref);
+        const current = snapshot.data();
+        if (!current || current.code !== code)
+          throw new Error('Currency changed. Reload and retry.');
+        if (
+          ![current.totalAmount ?? 0, current.amountDue ?? 0].every(
+            Number.isFinite
+          )
+        ) {
+          throw new Error(`Invalid ${code} invoice totals.`);
+        }
+        const totalAmount = toFixed2((current.totalAmount ?? 0) + delta);
+        const amountDue = toFixed2((current.amountDue ?? 0) + delta);
+        if (
+          ![totalAmount, amountDue].every((n) => Number.isFinite(n) && n >= 0)
+        ) {
+          throw new Error(`Check the ${code} invoice totals before saving.`);
+        }
+        return { ref: snapshot.ref, totalAmount, amountDue };
+      })
+  );
+  for (const { ref, totalAmount, amountDue } of updates) {
+    tx.update(ref, { totalAmount, amountDue });
+  }
+}
 
-  return docRef.id;
+export const addInvoice = async (invoice: Omit<Invoice, 'id'>) => {
+  const ref = doc(collection(db, 'invoices'));
+  if (
+    invoice.amountPaid !== 0 ||
+    invoice.balance !== invoice.totalAmount ||
+    invoice.totalAmount < 0
+  ) {
+    throw new Error(
+      'New invoices must start with the full amount outstanding.'
+    );
+  }
+  await runTransaction(db, async (tx) => {
+    await adjustInvoiceTotals(tx, [[invoice.currency, invoice.totalAmount]]);
+    tx.set(ref, stripUndefinedDeep(invoice));
+  });
+  return ref.id;
 };
 
 export const getInvoiceCount = async (): Promise<number> => {
@@ -267,80 +313,56 @@ export const getCustomerInvoices = async (
 };
 
 export const updateInvoice = async (id: string, data: Partial<Invoice>) => {
-  const sanitizedData = stripUndefinedDeep(data);
-  const invoiceRef = doc(db, 'invoices', id);
-  const invoiceSnap = await getDoc(invoiceRef);
-
-  if (!invoiceSnap.exists()) {
-    throw new Error('Invoice not found');
-  }
-
-  const oldInvoice = invoiceSnap.data() as Invoice;
-  const oldAmount = toFixed2(oldInvoice.totalAmount);
-  const newAmount = sanitizedData.totalAmount;
-  const oldCurrency = oldInvoice.currency;
-  const newCurrency = sanitizedData.currency;
-
-  // 1. Subtract oldAmount from old currency
-  const oldCurrencyQuery = query(
-    collection(db, 'currencies'),
-    where('code', '==', oldCurrency)
-  );
-  const oldCurrencySnap = await getDocs(oldCurrencyQuery);
-  if (!oldCurrencySnap.empty) {
-    const oldCurrencyDoc = oldCurrencySnap.docs[0];
-    const currentDue = oldCurrencyDoc.data().amountDue || 0;
-    await updateDoc(oldCurrencyDoc.ref, {
-      amountDue: toFixed2(currentDue - oldAmount),
-    });
-  }
-
-  // 2. Add newAmount to new currency
-  const newCurrencyQuery = query(
-    collection(db, 'currencies'),
-    where('code', '==', newCurrency)
-  );
-  const newCurrencySnap = await getDocs(newCurrencyQuery);
-  if (!newCurrencySnap.empty) {
-    const newCurrencyDoc = newCurrencySnap.docs[0];
-    const currentDue = newCurrencyDoc.data().amountDue || 0;
-    await updateDoc(newCurrencyDoc.ref, {
-      amountDue: toFixed2(currentDue + newAmount),
-    });
-  }
-
-  // 3. Update the invoice
-  await updateDoc(invoiceRef, sanitizedData);
+  const ref = doc(db, 'invoices', id);
+  const patch = stripUndefinedDeep(data);
+  await runTransaction(db, async (tx) => {
+    const snapshot = await tx.get(ref);
+    if (!snapshot.exists()) throw new Error('Invoice not found');
+    const old = snapshot.data() as Invoice;
+    const next = { ...old, ...patch };
+    const paid = old.amountPaid ?? 0;
+    if (
+      (next.amountPaid ?? 0) !== paid ||
+      (next.foreignBankCharge ?? 0) !== (old.foreignBankCharge ?? 0) ||
+      (next.localBankCharge ?? 0) !== (old.localBankCharge ?? 0) ||
+      (next.recievedJPY ?? 0) !== (old.recievedJPY ?? 0) ||
+      (paid > 0 &&
+        (next.currency !== old.currency ||
+          next.customerId !== old.customerId ||
+          next.totalAmount !== old.totalAmount ||
+          next.status !== old.status))
+    ) {
+      throw new Error(
+        'Reload the invoice and check payment allocations before editing.'
+      );
+    }
+    if (next.totalAmount < 0) throw new Error('Invalid invoice total.');
+    await adjustInvoiceTotals(tx, [
+      [old.currency, -old.totalAmount],
+      [next.currency, next.totalAmount],
+    ]);
+    tx.update(ref, { ...patch, balance: toFixed2(next.totalAmount - paid) });
+  });
 };
 
 export const deleteInvoice = async (id: string) => {
-  const invoiceRef = doc(db, 'invoices', id);
-  const invoiceSnap = await getDoc(invoiceRef);
-
-  if (!invoiceSnap.exists()) {
-    throw new Error('Invoice not found');
-  }
-
-  const invoice = invoiceSnap.data() as Invoice;
-  const { currency, totalAmount } = invoice;
-
-  // 1. Update currency's amountDue
-  const currencyQuery = query(
-    collection(db, 'currencies'),
-    where('code', '==', currency)
-  );
-  const currencySnap = await getDocs(currencyQuery);
-
-  if (!currencySnap.empty) {
-    const currencyDoc = currencySnap.docs[0];
-    const currentDue = currencyDoc.data().amountDue || 0;
-    await updateDoc(currencyDoc.ref, {
-      amountDue: Math.max(0, toFixed2(currentDue - totalAmount)),
-    });
-  }
-
-  // 2. Delete invoice
-  await deleteDoc(invoiceRef);
+  const ref = doc(db, 'invoices', id);
+  await runTransaction(db, async (tx) => {
+    const snapshot = await tx.get(ref);
+    if (!snapshot.exists()) throw new Error('Invoice not found');
+    const invoice = snapshot.data() as Invoice;
+    if (
+      invoice.amountPaid ||
+      invoice.status === 'paid' ||
+      invoice.status === 'partially_paid'
+    ) {
+      throw new Error(
+        'Remove payment allocations before deleting this invoice.'
+      );
+    }
+    await adjustInvoiceTotals(tx, [[invoice.currency, -invoice.totalAmount]]);
+    tx.delete(ref);
+  });
 };
 
 // Quote operations

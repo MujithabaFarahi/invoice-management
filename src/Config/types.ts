@@ -159,6 +159,9 @@ export interface Currency {
 }
 
 export interface Payment {
+  allocationVersion?: number;
+  unassignedForeign?: number;
+  unassignedLocal?: number;
   id: string;
   paymentNo: string;
   date: Date;

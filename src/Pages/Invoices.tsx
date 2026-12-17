@@ -116,6 +116,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { db } from '@/Config/firebase';
 import { useNavigate } from 'react-router-dom';
+import { compareInvoices } from '@/lib/listOrder';
 import { cn, getPaginationRange, toFixed2, toFixed3, toFixed4 } from '@/lib/utils';
 import { downloadInvoicePdf, previewInvoicePdf } from '@/lib/invoicePdf';
 import { fetchJpyExchangeRate } from '@/lib/exchangeRate';
@@ -611,7 +612,11 @@ export default function Invoices() {
       !!editingInvoice &&
       (!editingInvoice.itemGroups || editingInvoice.itemGroups.length === 0);
 
-    if (computedItemCount === 0 && !isEditingLegacyWithoutItems) {
+    if (
+      computedItemCount === 0 &&
+      submitStatus !== 'draft' &&
+      !isEditingLegacyWithoutItems
+    ) {
       toast.error('Error', {
         description: 'Add at least one invoice item',
       });
@@ -1110,6 +1115,7 @@ export default function Invoices() {
     },
     {
       accessorKey: 'date',
+      sortingFn: (a, b) => compareInvoices(a.original, b.original),
       header: ({ column }) => {
         return (
           <Button
@@ -1307,7 +1313,9 @@ export default function Invoices() {
     },
   ];
 
-  const [sorting, setSorting] = React.useState<SortingState>([]);
+  const [sorting, setSorting] = React.useState<SortingState>([
+    { id: 'date', desc: false },
+  ]);
   const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>(
     []
   );

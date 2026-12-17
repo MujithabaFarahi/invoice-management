@@ -79,6 +79,7 @@ import {
 import { toast } from 'sonner';
 import React from 'react';
 import { Spinner } from '@/components/ui/spinner';
+import { compareInvoices } from '@/lib/listOrder';
 import { getPaginationRange, toFixed2 } from '@/lib/utils';
 
 export default function CustomerDetail() {
@@ -244,6 +245,7 @@ export default function CustomerDetail() {
     },
     {
       accessorKey: 'date',
+      sortingFn: (a, b) => compareInvoices(a.original, b.original),
       header: ({ column }) => {
         return (
           <Button
@@ -477,7 +479,9 @@ export default function CustomerDetail() {
     },
   ];
 
-  const [sorting, setSorting] = React.useState<SortingState>([]);
+  const [sorting, setSorting] = React.useState<SortingState>([
+    { id: 'date', desc: false },
+  ]);
   const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>(
     []
   );

@@ -49,22 +49,13 @@ import {
   getLastPaymentByCustomerId,
   toJapanMidnight,
 } from '@/Config/firestore';
-import {
-  type Invoice,
-  type Payment,
-  type PaymentAllocation,
-  type SelectedInvoice,
-} from '@/Config/types';
+import type { Payment } from '@/Config/types';
 import { toast } from 'sonner';
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  query,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
+import { collection, doc } from 'firebase/firestore';
+import { getPaymentAllocations } from '@/Config/firestore';
+import { writePayment } from '@/Config/paymentWrites';
+import { convert, round, type Split } from '@/lib/allocations';
+import AllocationEditor from '@/components/AllocationEditor';
 import { db } from '@/Config/firebase';
 import {
   DropdownMenu,
@@ -105,11 +96,7 @@ import {
   fetchCustomers,
   fetchPayments,
 } from '@/redux/features/paymentSlice';
-import {
-  fetchCustomerInvoices,
-  resetCustomerInvoices,
-  setSelectedInvoices,
-} from '@/redux/features/invoiceSlice';
+import { fetchInvoices } from '@/redux/features/invoiceSlice';
 import { Spinner } from '@/components/ui/spinner';
 import { format } from 'date-fns';
 import {
@@ -118,7 +105,15 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { Calendar } from '@/components/ui/calendar';
+import { comparePayments } from '@/lib/listOrder';
 import { getPaginationRange, toFixed2 } from '@/lib/utils';
+
+function formatPaymentAmount(value: number, currency: string) {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: currency || 'USD',
+  }).format(toFixed2(value));
+}
 
 export default function Payments() {
   const navigate = useNavigate();
@@ -126,10 +121,6 @@ export default function Payments() {
 
   const { loading, payments, customers, currencies } = useSelector(
     (state: RootState) => state.payment
-  );
-
-  const { customerInvoices, selectedInvoices } = useSelector(
-    (state: RootState) => state.invoice
   );
 
   useEffect(() => {
@@ -147,15 +138,12 @@ export default function Payments() {
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [paymentId, setPaymentId] = useState<string | null>(null);
 
   const [formData, setFormData] = useState({
     paymentNo: '',
     customerId: '',
     amount: '',
-    JPYamount: '',
-    receivedJPY: '',
     localBankCharge: '',
     foreignBankCharge: '',
     exchangeRate: '',
@@ -166,203 +154,24 @@ export default function Payments() {
 
   const [selectedCustomers, setSelectedCustomers] = useState<string[]>([]);
   const [selectedCurrencies, setSelectedCurrencies] = useState<string[]>([]);
-  const [bankChargeInvoiceId, setBankChargeInvoiceId] = useState('');
-  const [autoAllocate, setAutoAllocate] = useState(true);
-
-  useEffect(() => {
-    if (formData.customerId && formData.currency) {
-      dispatch(
-        fetchCustomerInvoices({
-          customerId: formData.customerId,
-          currency: formData.currency,
-        })
-      );
-    }
-  }, [formData.customerId, formData.currency, dispatch]);
-
-  useEffect(() => {
-    if (customerInvoices.length === 0) {
-      setBankChargeInvoiceId('');
-      return;
-    }
-    setBankChargeInvoiceId((current) => {
-      if (current && customerInvoices.some((inv) => inv.id === current)) {
-        return current;
-      }
-      return customerInvoices[0].id;
-    });
-  }, [customerInvoices]);
-
-  const getTotalDue = () => {
-    const total = customerInvoices.reduce((sum, inv) => sum + inv.balance, 0);
-    return toFixed2(total);
+  const [splits, setSplits] = useState<Split[]>([]);
+  const amount = Number(formData.amount),
+    exchangeRate = Number(formData.exchangeRate);
+  const foreignBankCharge = Number(formData.foreignBankCharge),
+    localBankCharge = Number(formData.localBankCharge);
+  const gross = convert(round(amount - foreignBankCharge), exchangeRate);
+  const funds = {
+    amount,
+    exchangeRate,
+    foreignBankCharge,
+    localBankCharge,
+    amountInJPY: round(gross - localBankCharge),
   };
-
-  const getPaymentMetrics = (
-    value: string,
-    exchangeRateInput: string,
-    fbc: string,
-    lbc: string
-  ) => {
-    const amount = toFixed2(value || '0');
-    const foreignBankCharge = toFixed2(fbc || '0');
-    const localBankCharge = toFixed2(lbc || '0');
-    const effectiveAmount = toFixed2(amount - foreignBankCharge);
-    const exchangeRate = toFixed2(exchangeRateInput || '0');
-    const jpy = Math.floor(Math.max(0, effectiveAmount * exchangeRate));
-    const totalFormJPY = toFixed2(jpy - localBankCharge);
-
-    return {
-      amount,
-      jpy,
-      foreignBankCharge,
-      localBankCharge,
-      exchangeRate,
-      totalFormJPY,
-    };
-  };
-
-  const applyAllocationMath = (
-    baseAllocations: SelectedInvoice[],
-    metrics: ReturnType<typeof getPaymentMetrics>,
-    preferredChargeInvoiceId: string
-  ) => {
-    const fallbackChargeInvoiceId =
-      baseAllocations.find((a) => a.allocatedAmount > 0)?.invoiceId || '';
-    const chargeInvoiceId =
-      preferredChargeInvoiceId &&
-      baseAllocations.some((a) => a.invoiceId === preferredChargeInvoiceId)
-        ? preferredChargeInvoiceId
-        : fallbackChargeInvoiceId;
-
-    let totalJPY = 0;
-    const allocations = baseAllocations.map((alloc) => {
-      const isChargeInvoice = alloc.invoiceId === chargeInvoiceId;
-      const adjustedAlloc = toFixed2(
-        alloc.allocatedAmount - (isChargeInvoice ? metrics.foreignBankCharge : 0)
-      );
-      const grossJPY =
-        alloc.allocatedAmount > 0
-          ? Math.floor(adjustedAlloc * metrics.exchangeRate)
-          : 0;
-      const recievedJPY = isChargeInvoice
-        ? toFixed2(grossJPY - metrics.localBankCharge)
-        : grossJPY;
-      totalJPY += recievedJPY;
-
-      return {
-        ...alloc,
-        foreignBankCharge: isChargeInvoice ? metrics.foreignBankCharge : 0,
-        localBankCharge: isChargeInvoice ? metrics.localBankCharge : 0,
-        recievedJPY,
-      };
-    });
-
-    const totalAllocated = toFixed2(
-      baseAllocations.reduce((sum, alloc) => sum + alloc.allocatedAmount, 0)
-    );
-    // Only force rounding reconciliation when the full payment amount is allocated.
-    // During partial/manual allocation, keep per-invoice JPY responsive to user edits.
-    if (totalAllocated === metrics.amount) {
-      const diff = metrics.totalFormJPY - totalJPY;
-      const chargeIndex = allocations.findIndex(
-        (a) => a.invoiceId === chargeInvoiceId && a.allocatedAmount > 0
-      );
-      const fallbackIndex = allocations.findIndex((a) => a.allocatedAmount > 0);
-      const adjustIndex = chargeIndex !== -1 ? chargeIndex : fallbackIndex;
-      if (adjustIndex !== -1) {
-        allocations[adjustIndex].recievedJPY += diff;
-      }
-    }
-
-    return { allocations, chargeInvoiceId };
-  };
-
-  const refreshComputedValues = (
-    nextFormData: typeof formData,
-    allocations: SelectedInvoice[],
-    preferredChargeInvoiceId: string
-  ) => {
-    const metrics = getPaymentMetrics(
-      nextFormData.amount,
-      nextFormData.exchangeRate,
-      nextFormData.foreignBankCharge,
-      nextFormData.localBankCharge
-    );
-    const { allocations: recalculated, chargeInvoiceId } = applyAllocationMath(
-      allocations,
-      metrics,
-      preferredChargeInvoiceId
-    );
-
-    setFormData({
-      ...nextFormData,
-      exchangeRate: metrics.exchangeRate.toString(),
-      JPYamount: metrics.jpy.toString(),
-      receivedJPY: metrics.totalFormJPY.toString(),
-    });
-    dispatch(setSelectedInvoices(recalculated));
-    if (chargeInvoiceId && chargeInvoiceId !== bankChargeInvoiceId) {
-      setBankChargeInvoiceId(chargeInvoiceId);
-    }
-  };
-
-  const handleAutoAllocate = (
-    nextFormData: typeof formData = formData,
-    forceOldestChargeInvoice = false
-  ) => {
-    if (!customerInvoices.length) {
-      refreshComputedValues(nextFormData, selectedInvoices, bankChargeInvoiceId);
-      return;
-    }
-
-    const amount = toFixed2(nextFormData.amount || '0');
-    let remaining = amount;
-
-    const baseAllocations: SelectedInvoice[] = customerInvoices.map((inv) => {
-      const allocatedAmount =
-        remaining > 0 ? toFixed2(Math.min(remaining, inv.balance)) : 0;
-      remaining = toFixed2(remaining - allocatedAmount);
-      return {
-        invoiceId: inv.id,
-        allocatedAmount,
-        balance: inv.balance,
-        foreignBankCharge: 0,
-        localBankCharge: 0,
-        recievedJPY: 0,
-      };
-    });
-
-    const firstAllocatedInvoiceId =
-      baseAllocations.find((a) => a.allocatedAmount > 0)?.invoiceId || '';
-    const preferredChargeInvoiceId =
-      !forceOldestChargeInvoice &&
-      bankChargeInvoiceId &&
-      baseAllocations.some((a) => a.invoiceId === bankChargeInvoiceId)
-        ? bankChargeInvoiceId
-        : firstAllocatedInvoiceId;
-    setBankChargeInvoiceId(preferredChargeInvoiceId);
-    refreshComputedValues(nextFormData, baseAllocations, preferredChargeInvoiceId);
-  };
-
-  const handleAllocationChange = (invoiceId: string, value: string) => {
-    const nextAmount = toFixed2(value || '0');
-    const updatedAllocations = selectedInvoices.map((alloc) => {
-      if (alloc.invoiceId !== invoiceId) return alloc;
-      const boundedAmount = Math.max(0, Math.min(nextAmount, alloc.balance));
-      return {
-        ...alloc,
-        allocatedAmount: boundedAmount,
-      };
-    });
-
-    const preferredChargeInvoiceId =
-      bankChargeInvoiceId ||
-      updatedAllocations.find((a) => a.allocatedAmount > 0)?.invoiceId ||
-      '';
-    refreshComputedValues(formData, updatedAllocations, preferredChargeInvoiceId);
-  };
-
+  function refreshBalances() {
+    dispatch(fetchInvoices());
+    dispatch(fetchCurrencies());
+    dispatch(fetchCustomers());
+  }
   const generatePaymentNo = () => {
     const timestamp = Date.now().toString().slice(-6);
     return `PAY-${timestamp}`;
@@ -371,232 +180,44 @@ export default function Payments() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (
-      !formData.paymentNo ||
-      !formData.customerId ||
-      !formData.amount ||
-      !formData.paymentDate ||
-      selectedInvoices.length === 0
-    ) {
-      toast.error('Error', {
-        description:
-          'Please fill in all required fields and select at least one invoice',
-      });
-      return;
-    }
-
     const customer = customers.find((c) => c.id === formData.customerId);
-    if (!customer) {
-      toast.error('Error', {
-        description: 'Selected customer not found',
-      });
-      return;
-    }
-
-    const localBankCharge = toFixed2(formData.localBankCharge) || 0;
-    const foreignBankCharge = toFixed2(formData.foreignBankCharge) || 0;
-    const hasBankCharge = localBankCharge > 0 || foreignBankCharge > 0;
-
-    if (hasBankCharge && !bankChargeInvoiceId) {
-      toast.error('Error', {
-        description: 'Please select a bank charge invoice.',
-      });
-      return;
-    }
-
-    const nonZeroAllocations = selectedInvoices
-      .filter((i) => i.allocatedAmount > 0)
-      .map((invoice) => ({
-        ...invoice,
-      }));
-
-    const amount = toFixed2(formData.amount);
-    const amountInJPY = toFixed2(formData.receivedJPY);
-    const totalAllocated = toFixed2(
-      nonZeroAllocations.reduce((sum, i) => sum + i.allocatedAmount, 0)
-    );
-    const totalJPY = toFixed2(
-      nonZeroAllocations.reduce((sum, i) => sum + i.recievedJPY, 0)
-    );
-
-    const exchangeRate = toFixed2(formData.exchangeRate || '0');
-
-    if (totalAllocated !== amount) {
-      toast.error('Error', {
-        description: 'Allocated amount does not match payment amount',
-      });
-      return;
-    }
-
-    if (totalJPY !== amountInJPY) {
-      toast.error('Error', {
-        description: 'Allocated JPY amount does not match payment amount',
-      });
-      return;
-    }
-
-    // 1. Check each allocation ≤ invoice balance
-    const hasOverAllocated = nonZeroAllocations.some(
-      (inv) => inv.allocatedAmount > inv.balance
-    );
-
-    if (hasOverAllocated) {
-      toast.error('Error', {
-        description:
-          'One or more invoices have allocations greater than their balance.',
-      });
-      return;
-    }
-
-    if (hasBankCharge) {
-      const bankChargeAllocation = nonZeroAllocations.find(
-        (alloc) => alloc.invoiceId === bankChargeInvoiceId
+    if (!customer || !formData.paymentNo.trim())
+      return toast.error(
+        'Please select a customer and enter a payment number.'
       );
-      if (!bankChargeAllocation) {
-        toast.error('Error', {
-          description:
-            'The selected bank charge invoice must have an allocated amount.',
-        });
-        return;
-      }
-      if (bankChargeAllocation.allocatedAmount < foreignBankCharge) {
-        toast.error('Error', {
-          description:
-            'Bank charge invoice allocation must be at least the foreign bank charge.',
-        });
-        return;
-      }
-    }
-
+    if (isLoading) return;
     try {
       setIsLoading(true);
-
-      // 1. Prepare atomic write batch
-      const batch = writeBatch(db);
-      const paymentRef = doc(collection(db, 'payments'));
-
-      // 2. Prepare Payment
-      const paymentData = {
-        paymentNo: formData.paymentNo,
-        date: toJapanMidnight(formData.date),
-        paymentDate: toJapanMidnight(formData.paymentDate),
-        customerId: formData.customerId,
-        customerName: customer.name,
-        currency: formData.currency,
-        amount,
-        exchangeRate,
-        allocatedAmount: totalAllocated,
-        amountInJPY,
-        foreignBankCharge,
-        localBankCharge,
-        createdAt: new Date(),
-      };
-
-      const paymentId = paymentRef.id;
-      batch.set(paymentRef, paymentData);
-
-      // 3. Allocate to Invoices
-      for (const alloc of nonZeroAllocations) {
-        const invoiceRef = doc(db, 'invoices', alloc.invoiceId);
-        const invoiceSnap = await getDoc(invoiceRef);
-        if (!invoiceSnap.exists()) continue;
-
-        const invoice = invoiceSnap.data() as Invoice;
-        const newAmountPaid = toFixed2(
-          invoice.amountPaid + alloc.allocatedAmount
-        );
-        const newBalance = toFixed2(invoice.totalAmount - newAmountPaid);
-        const newStatus = newBalance === 0 ? 'paid' : 'partially_paid';
-        const newforeignBankCharge = toFixed2(
-          invoice.foreignBankCharge + alloc.foreignBankCharge
-        );
-        const newlocalBankCharge = toFixed2(
-          invoice.localBankCharge + alloc.localBankCharge
-        );
-        const newRecievedJPY = toFixed2(
-          (invoice.recievedJPY || 0) + alloc.recievedJPY
-        );
-
-        batch.update(invoiceRef, {
-          amountPaid: newAmountPaid,
-          balance: newBalance,
-          status: newStatus,
-          foreignBankCharge: newforeignBankCharge,
-          localBankCharge: newlocalBankCharge,
-          recievedJPY: newRecievedJPY,
-        });
-
-        // Set bank payment values only for the first allocation
-        const allocRef = doc(collection(db, 'paymentAllocations'));
-        batch.set(allocRef, {
-          paymentId,
-          invoiceId: alloc.invoiceId,
-          invoiceNo: invoice.invoiceNo,
-          allocatedAmount: alloc.allocatedAmount,
+      const saved = await writePayment(
+        'create',
+        {
+          id: doc(collection(db, 'payments')).id,
+          paymentNo: formData.paymentNo,
+          date: toJapanMidnight(formData.date),
+          paymentDate: toJapanMidnight(formData.paymentDate),
+          customerId: customer.id,
+          customerName: customer.name,
+          currency: formData.currency,
+          ...funds,
+          allocatedAmount: 0,
           createdAt: new Date(),
-          localBankCharge: alloc.localBankCharge,
-          foreignBankCharge: alloc.foreignBankCharge,
-          recievedJPY: alloc.recievedJPY,
-          exchangeRate,
-        });
-      }
-
-      // 4. Update Customer Due
-      const customerRef = doc(db, 'customers', formData.customerId);
-      const customerSnap = await getDoc(customerRef);
-      if (customerSnap.exists()) {
-        const currentAmount = customerSnap.data().amountInJPY || 0;
-        batch.update(customerRef, {
-          amountInJPY: toFixed2(currentAmount + amountInJPY),
-        });
-      }
-
-      // 5. Update Currency Due
-      const currencyQuery = query(
-        collection(db, 'currencies'),
-        where('code', '==', formData.currency)
+        },
+        splits
       );
-      const currencySnap = await getDocs(currencyQuery);
-      if (!currencySnap.empty) {
-        const currencyDoc = currencySnap.docs[0];
-        const currencyData = currencyDoc.data();
-        const currentAmountDue = currencyData.amountDue || 0;
-        const currentAmountPaid = currencyData.amountPaid || 0;
-        const currentlocalBankCharge = currencyData.localBankCharge || 0;
-        const currentforeignBankCharge = currencyData.foreignBankCharge || 0;
-        const currentAmountInJPY = currencyData.amountInJPY || 0;
-
-        batch.update(currencyDoc.ref, {
-          amountDue: Math.max(0, toFixed2(currentAmountDue - totalAllocated)),
-          amountPaid: toFixed2(currentAmountPaid + totalAllocated),
-          localBankCharge: toFixed2(currentlocalBankCharge + localBankCharge),
-          foreignBankCharge: toFixed2(
-            currentforeignBankCharge + foreignBankCharge
-          ),
-          amountInJPY: toFixed2(currentAmountInJPY + amountInJPY),
-        });
-      }
-
-      await batch.commit();
-
       dispatch(
         addPaymentToList({
-          id: paymentId,
-          ...paymentData,
+          ...saved,
+          date: formData.date,
+          paymentDate: formData.paymentDate,
         })
       );
-
-      toast.success('Success', {
-        description: 'Payment recorded and allocated successfully',
-      });
-
+      refreshBalances();
+      toast.success('Payment recorded');
       setIsDialogOpen(false);
       setFormData({
         paymentNo: '',
         customerId: '',
         amount: '',
-        JPYamount: '',
-        receivedJPY: '',
         localBankCharge: '',
         foreignBankCharge: '',
         currency: 'USD',
@@ -604,13 +225,12 @@ export default function Payments() {
         date: new Date(),
         paymentDate: new Date(),
       });
-      setBankChargeInvoiceId('');
-      setAutoAllocate(true);
-      dispatch(setSelectedInvoices([]));
+      setSplits([]);
     } catch (error) {
       console.error('Error recording payment:', error);
       toast.error('Error', {
-        description: 'Failed to record payment',
+        description:
+          error instanceof Error ? error.message : 'Failed to record payment',
       });
     } finally {
       setIsLoading(false);
@@ -623,129 +243,19 @@ export default function Payments() {
     try {
       setIsLoading(true);
 
-      // 1. Get Payment
-      const paymentRef = doc(db, 'payments', paymentId);
-      const paymentSnap = await getDoc(paymentRef);
-      if (!paymentSnap.exists()) {
-        toast.error('Error', { description: 'Payment not found' });
-        return;
-      }
-
-      const paymentData = paymentSnap.data() as Payment;
-
-      // 2. Get Allocations
-      const allocationsSnap = await getDocs(
-        query(
-          collection(db, 'paymentAllocations'),
-          where('paymentId', '==', paymentId)
-        )
+      const payment = payments.find((p) => p.id === paymentId);
+      if (
+        !payment ||
+        (await getLastPaymentByCustomerId(payment.customerId))?.id !== paymentId
+      )
+        throw Error('Only the latest payment can be deleted.');
+      await writePayment(
+        'delete',
+        payment,
+        [],
+        await getPaymentAllocations(paymentId)
       );
-
-      if (allocationsSnap.empty) {
-        toast.error('Error', {
-          description: 'No allocations found for payment',
-        });
-        return;
-      }
-
-      const batch = writeBatch(db);
-
-      for (const allocDoc of allocationsSnap.docs) {
-        const alloc = allocDoc.data() as PaymentAllocation;
-        const invoiceRef = doc(db, 'invoices', alloc.invoiceId);
-        const invoiceSnap = await getDoc(invoiceRef);
-        if (!invoiceSnap.exists()) continue;
-
-        const invoice = invoiceSnap.data() as Invoice;
-
-        const newAmountPaid = toFixed2(
-          invoice.amountPaid - alloc.allocatedAmount
-        );
-        const newBalance = toFixed2(invoice.totalAmount - newAmountPaid);
-        const newStatus =
-          newBalance === 0
-            ? 'paid'
-            : newAmountPaid === 0
-            ? 'pending'
-            : 'partially_paid';
-
-        const newforeignBankCharge = toFixed2(
-          invoice.foreignBankCharge - (alloc.foreignBankCharge || 0)
-        );
-
-        const newlocalBankCharge = toFixed2(
-          invoice.localBankCharge - (alloc.localBankCharge || 0)
-        );
-
-        const newRecievedJPY = toFixed2(
-          (invoice.recievedJPY || 0) - (alloc.recievedJPY || 0)
-        );
-
-        batch.update(invoiceRef, {
-          amountPaid: Math.max(0, newAmountPaid),
-          balance: newBalance,
-          status: newStatus,
-          foreignBankCharge: newforeignBankCharge,
-          localBankCharge: newlocalBankCharge,
-          recievedJPY: newRecievedJPY,
-        });
-
-        // Delete allocation
-        batch.delete(allocDoc.ref);
-      }
-
-      // 3. Delete Payment
-      batch.delete(paymentRef);
-
-      // 4. Update Customer amountInJPY
-      const customerRef = doc(db, 'customers', paymentData.customerId);
-      const customerSnap = await getDoc(customerRef);
-      if (customerSnap.exists()) {
-        const currentJPY = customerSnap.data().amountInJPY || 0;
-        batch.update(customerRef, {
-          amountInJPY: +(currentJPY - (paymentData.amountInJPY || 0)).toFixed(
-            2
-          ),
-        });
-      }
-
-      // 5. Update Currency Info
-      const currencyQuery = query(
-        collection(db, 'currencies'),
-        where('code', '==', paymentData.currency)
-      );
-      const currencySnap = await getDocs(currencyQuery);
-      if (!currencySnap.empty) {
-        const currencyDoc = currencySnap.docs[0];
-        const currencyData = currencyDoc.data();
-
-        const updatedAmountPaid = toFixed2(
-          currencyData.amountPaid - paymentData.allocatedAmount
-        );
-        const updatedAmountDue = toFixed2(
-          currencyData.amountDue + paymentData.allocatedAmount
-        );
-        const updatedLocalCharge = toFixed2(
-          currencyData.localBankCharge - (paymentData.localBankCharge || 0)
-        );
-        const updatedForeignCharge = toFixed2(
-          currencyData.foreignBankCharge - (paymentData.foreignBankCharge || 0)
-        );
-        const updatedJPY = toFixed2(
-          currencyData.amountInJPY - (paymentData.amountInJPY || 0)
-        );
-
-        batch.update(currencyDoc.ref, {
-          amountPaid: updatedAmountPaid,
-          amountDue: updatedAmountDue,
-          localBankCharge: updatedLocalCharge,
-          foreignBankCharge: updatedForeignCharge,
-          amountInJPY: updatedJPY,
-        });
-      }
-
-      await batch.commit();
-
+      refreshBalances();
       dispatch(deletePaymentFromList(paymentId));
 
       toast.success('Success', {
@@ -805,6 +315,8 @@ export default function Payments() {
     },
     {
       accessorKey: 'paymentDate',
+      sortUndefined: false,
+      sortingFn: (a, b) => comparePayments(a.original, b.original),
       header: ({ column }) => {
         return (
           <Button
@@ -821,7 +333,9 @@ export default function Payments() {
         if (!value) return <div>-</div>;
         return (
           <div className="capitalize">
-            {new Date(value as string | number | Date).toLocaleDateString('ja-JP')}
+            {new Date(value as string | number | Date).toLocaleDateString(
+              'ja-JP'
+            )}
           </div>
         );
       },
@@ -880,17 +394,40 @@ export default function Payments() {
           </Button>
         );
       },
+      cell: ({ row }) =>
+        formatPaymentAmount(row.original.amount, row.original.currency),
+    },
+    {
+      accessorKey: 'allocatedAmount',
+      header: 'Allocated',
       cell: ({ row }) => {
-        const amount = toFixed2(row.getValue('amount'));
-        // Format the amount as a dollar amount
-        const formatted = new Intl.NumberFormat('en-US', {
-          style: 'currency',
-          currency: row.getValue('currency') || 'USD',
-        }).format(amount);
-        return <div>{formatted}</div>;
+        const { amount, allocatedAmount = 0, currency } = row.original;
+        const remaining = round(amount - allocatedAmount);
+        const [status, color] =
+          allocatedAmount === 0
+            ? ['Unallocated', 'text-red-700 dark:text-red-400']
+            : remaining === 0
+              ? ['Fully allocated', 'text-green-700 dark:text-green-400']
+              : ['Partially allocated', 'text-orange-700 dark:text-orange-400'];
+        const tooltipId = `allocation-tip-${row.original.id}`;
+        return (
+          <span
+            tabIndex={0}
+            aria-describedby={tooltipId}
+            className={`group relative inline-block rounded-sm font-medium tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 ${color}`}
+          >
+            {formatPaymentAmount(allocatedAmount, currency)}
+            <span
+              id={tooltipId}
+              role="tooltip"
+              className="pointer-events-none invisible absolute right-0 bottom-full z-50 mb-2 w-max rounded-md bg-foreground px-2.5 py-1.5 text-xs font-normal text-background opacity-0 shadow-md transition-opacity group-hover:visible group-hover:opacity-100 group-focus-visible:visible group-focus-visible:opacity-100 motion-reduce:transition-none"
+            >
+              {status} · {formatPaymentAmount(remaining, currency)} remaining
+            </span>
+          </span>
+        );
       },
     },
-
     {
       id: 'actions',
       enableHiding: false,
@@ -918,10 +455,10 @@ export default function Payments() {
               <DropdownMenuItem
                 onClick={(e) => {
                   e.stopPropagation();
-                  // Navigate to customer details page
+                  navigate(`/payments/${payment.id}`);
                 }}
               >
-                View customer
+                Manage allocations
               </DropdownMenuItem>
               <DropdownMenuItem
                 onClick={async (e) => {
@@ -953,7 +490,9 @@ export default function Payments() {
     },
   ];
 
-  const [sorting, setSorting] = useState<SortingState>([]);
+  const [sorting, setSorting] = useState<SortingState>([
+    { id: 'paymentDate', desc: false },
+  ]);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({});
   const [rowSelection, setRowSelection] = useState({});
@@ -987,42 +526,6 @@ export default function Payments() {
   useEffect(() => {
     table.getColumn('currency')?.setFilterValue(selectedCurrencies);
   }, [selectedCurrencies, table]);
-
-  const allocatedInvoices = selectedInvoices.filter(
-    (invoice) => invoice.allocatedAmount > 0
-  );
-  const allocatedInvoiceOptions = customerInvoices.filter((invoice) =>
-    allocatedInvoices.some((alloc) => alloc.invoiceId === invoice.id)
-  );
-
-  useEffect(() => {
-    if (allocatedInvoiceOptions.length === 0) {
-      setBankChargeInvoiceId('');
-      return;
-    }
-    if (!autoAllocate) {
-      if (
-        bankChargeInvoiceId &&
-        !allocatedInvoiceOptions.some((invoice) => invoice.id === bankChargeInvoiceId)
-      ) {
-        setBankChargeInvoiceId('');
-      }
-      return;
-    }
-    if (
-      !bankChargeInvoiceId ||
-      !allocatedInvoiceOptions.some((invoice) => invoice.id === bankChargeInvoiceId)
-    ) {
-      setBankChargeInvoiceId(allocatedInvoiceOptions[0].id);
-    }
-  }, [allocatedInvoiceOptions, bankChargeInvoiceId, autoAllocate]);
-
-  const totalAllocatedAmount = toFixed2(
-    selectedInvoices.reduce((sum, inv) => sum + inv.allocatedAmount, 0)
-  );
-  const remainingAllocation = toFixed2(
-    toFixed2(formData.amount || '0') - totalAllocatedAmount
-  );
 
   return (
     <div className="h-screen flex flex-col py-6 gap-6">
@@ -1072,15 +575,10 @@ export default function Payments() {
             <Button
               className="min-w-36"
               onClick={() => {
-                setErrorMessage(null);
-                setBankChargeInvoiceId('');
-                setAutoAllocate(true);
                 setFormData({
                   paymentNo: generatePaymentNo(),
                   customerId: '',
                   amount: '',
-                  JPYamount: '',
-                  receivedJPY: '',
                   localBankCharge: '',
                   exchangeRate: '',
                   foreignBankCharge: '',
@@ -1088,7 +586,7 @@ export default function Payments() {
                   date: new Date(),
                   paymentDate: new Date(),
                 });
-                dispatch(resetCustomerInvoices());
+                setSplits([]);
               }}
             >
               <Plus className="mr-2 h-4 w-4" />
@@ -1103,7 +601,8 @@ export default function Payments() {
             <DialogHeader>
               <DialogTitle>Record New Payment</DialogTitle>
               <DialogDescription>
-                Enter payment details, allocate manually, or use auto allocation.
+                Save now and allocate later, or apply all or part of the payment
+                below.
               </DialogDescription>
             </DialogHeader>
             <form onSubmit={handleSubmit}>
@@ -1190,16 +689,13 @@ export default function Payments() {
                         value={formData.customerId}
                         onValueChange={(value) => {
                           const nextCurrency =
-                            customers.find((c) => c.id === value)?.currency || 'USD';
-                          setErrorMessage(null);
-                          setBankChargeInvoiceId('');
-                          dispatch(resetCustomerInvoices());
+                            customers.find((c) => c.id === value)?.currency ||
+                            'USD';
+                          setSplits([]);
                           setFormData({
                             ...formData,
                             customerId: value,
                             amount: '',
-                            JPYamount: '',
-                            receivedJPY: '',
                             localBankCharge: '',
                             foreignBankCharge: '',
                             exchangeRate: nextCurrency === 'JPY' ? '1' : '',
@@ -1224,15 +720,11 @@ export default function Payments() {
                       <Select
                         value={formData.currency}
                         onValueChange={(value) => {
-                          setErrorMessage(null);
-                          setBankChargeInvoiceId('');
-                          dispatch(resetCustomerInvoices());
+                          setSplits([]);
                           setFormData({
                             ...formData,
                             currency: value,
                             amount: '',
-                            JPYamount: '',
-                            receivedJPY: '',
                             localBankCharge: '',
                             foreignBankCharge: '',
                             exchangeRate: value === 'JPY' ? '1' : '',
@@ -1255,20 +747,6 @@ export default function Payments() {
                       </Select>
                     </div>
                   </div>
-                  {customerInvoices.length > 0 ? (
-                    <div className="grid gap-2 align-end">
-                      <Label>Total Due</Label>
-
-                      <p className=" text-orange-500">
-                        {getTotalDue()} {formData.currency}
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="grid gap-2 align-end">
-                      <Label>Total Due</Label>
-                      <p className=" text-green-500">0 {formData.currency}</p>
-                    </div>
-                  )}
                 </div>
                 <div className="grid md:grid-cols-2 gap-4 w-full">
                   <div className="grid gap-2 w-full">
@@ -1280,36 +758,16 @@ export default function Payments() {
                       value={formData.amount}
                       disabled={!formData.customerId}
                       min="0"
-                      max={getTotalDue()}
                       onChange={(e) => {
-                        const max = getTotalDue();
-
-                        if (parseFloat(e.target.value) > max) {
-                          setErrorMessage('Allocated amount exceeds total due');
-                        } else {
-                          setErrorMessage(null);
-                        }
-
                         const nextFormData = {
                           ...formData,
                           amount: e.target.value,
                         };
-                        if (autoAllocate) {
-                          handleAutoAllocate(nextFormData);
-                        } else {
-                          refreshComputedValues(
-                            nextFormData,
-                            selectedInvoices,
-                            bankChargeInvoiceId
-                          );
-                        }
+                        setFormData(nextFormData);
                       }}
                       placeholder="0.00"
                       required
                     />
-                    {errorMessage && (
-                      <p className="text-red-500">{errorMessage}</p>
-                    )}
                   </div>
                   <div className="grid gap-2 w-full">
                     <Label htmlFor="foreignBankCharge">
@@ -1326,15 +784,7 @@ export default function Payments() {
                           ...formData,
                           foreignBankCharge: e.target.value,
                         };
-                        if (autoAllocate) {
-                          handleAutoAllocate(nextFormData);
-                        } else {
-                          refreshComputedValues(
-                            nextFormData,
-                            selectedInvoices,
-                            bankChargeInvoiceId
-                          );
-                        }
+                        setFormData(nextFormData);
                       }}
                       placeholder="0.00"
                     />
@@ -1348,7 +798,7 @@ export default function Payments() {
                       type="number"
                       disabled={!formData.customerId}
                       readOnly
-                      value={formData.JPYamount}
+                      value={gross}
                       placeholder="0"
                       required
                     />
@@ -1367,15 +817,7 @@ export default function Payments() {
                           ...formData,
                           exchangeRate: e.target.value,
                         };
-                        if (autoAllocate) {
-                          handleAutoAllocate(nextFormData);
-                        } else {
-                          refreshComputedValues(
-                            nextFormData,
-                            selectedInvoices,
-                            bankChargeInvoiceId
-                          );
-                        }
+                        setFormData(nextFormData);
                       }}
                       placeholder="0.00"
                       required
@@ -1390,21 +832,13 @@ export default function Payments() {
                       type="number"
                       step="0.01"
                       value={formData.localBankCharge}
-                      disabled={!formData.JPYamount}
+                      disabled={!formData.customerId}
                       onChange={(e) => {
                         const nextFormData = {
                           ...formData,
                           localBankCharge: e.target.value,
                         };
-                        if (autoAllocate) {
-                          handleAutoAllocate(nextFormData);
-                        } else {
-                          refreshComputedValues(
-                            nextFormData,
-                            selectedInvoices,
-                            bankChargeInvoiceId
-                          );
-                        }
+                        setFormData(nextFormData);
                       }}
                       placeholder="0.00"
                     />
@@ -1415,142 +849,20 @@ export default function Payments() {
                       id="receivedJPY"
                       type="number"
                       step="0.01"
-                      value={formData.receivedJPY}
+                      value={funds.amountInJPY}
                       readOnly
                       placeholder="0.00"
                     />
                   </div>
                 </div>
-                {selectedInvoices.length > 0 && (
-                  <div className="grid gap-2">
-                    <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2">
-                      <Label>Allocate Amounts</Label>
-                      <div className="flex items-center gap-2">
-                        <div className="flex items-center gap-2">
-                          <button
-                            id="auto-allocate"
-                            type="button"
-                            role="switch"
-                            aria-checked={autoAllocate}
-                            onClick={() => {
-                              const value = !autoAllocate;
-                              setAutoAllocate(value);
-                              dispatch(
-                                setSelectedInvoices(
-                                  selectedInvoices.map((item) => ({
-                                    ...item,
-                                    allocatedAmount: 0,
-                                    foreignBankCharge: 0,
-                                    localBankCharge: 0,
-                                    recievedJPY: 0,
-                                  }))
-                                )
-                              );
-                              if (value) {
-                                handleAutoAllocate(formData, true);
-                              } else {
-                                setBankChargeInvoiceId('');
-                              }
-                            }}
-                            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                              autoAllocate ? 'bg-primary' : 'bg-muted-foreground/30'
-                            }`}
-                          >
-                            <span
-                              className={`inline-block h-5 w-5 transform rounded-full bg-background shadow transition-transform ${
-                                autoAllocate ? 'translate-x-5' : 'translate-x-1'
-                              }`}
-                            />
-                          </button>
-                          <Label htmlFor="auto-allocate" className="text-sm">
-                            Auto Allocate
-                          </Label>
-                        </div>
-                        <p
-                          className={
-                            remainingAllocation === 0
-                              ? 'text-green-600 text-sm'
-                              : remainingAllocation < 0
-                              ? 'text-red-600 text-sm'
-                              : 'text-orange-500 text-sm'
-                          }
-                        >
-                          {remainingAllocation < 0
-                            ? `Over allocated: ${Math.abs(remainingAllocation)} ${formData.currency}`
-                            : `Remaining: ${remainingAllocation} ${formData.currency}`}
-                        </p>
-                      </div>
-                    </div>
-                    {selectedInvoices.map((item, index) => {
-                      const invoice = customerInvoices.find(
-                        (inv) => inv.id === item.invoiceId
-                      );
-                      return (
-                        <div
-                          key={index}
-                          className="flex items-center gap-2 my-1"
-                        >
-                          <span className="flex-1">
-                            <span> {invoice?.invoiceNo} </span>:{' '}
-                            <span className=" text-muted-foreground">
-                              {new Intl.NumberFormat('ja-JP', {
-                                style: 'currency',
-                                currency: invoice?.currency || 'JPY',
-                              }).format(invoice?.balance || 0)}{' '}
-                            </span>
-                          </span>
-                          <div className="grid gap-2 grid-cols-2 items-center">
-                            <Input
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              max={item.balance}
-                              value={item.allocatedAmount}
-                              disabled={autoAllocate}
-                              onChange={(e) =>
-                                handleAllocationChange(item.invoiceId, e.target.value)
-                              }
-                              placeholder="0.00"
-                              className="w-32"
-                            />
-
-                            <p className="bg-muted p-1 rounded-md min-w-24 flex justify-center">
-                              {new Intl.NumberFormat('ja-JP', {
-                                style: 'currency',
-                                currency: 'JPY',
-                              }).format(item.recievedJPY)}{' '}
-                            </p>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-                {customerInvoices.length > 0 && (
-                  <div className="grid gap-2">
-                    <Label htmlFor="bankChargeInvoice">
-                      Bank Charge Invoice
-                    </Label>
-                    <Select
-                      value={bankChargeInvoiceId}
-                      disabled={allocatedInvoiceOptions.length === 0 || autoAllocate}
-                      onValueChange={(value) => {
-                        setBankChargeInvoiceId(value);
-                        refreshComputedValues(formData, selectedInvoices, value);
-                      }}
-                    >
-                      <SelectTrigger id="bankChargeInvoice">
-                        <SelectValue placeholder="Allocate an invoice first" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {allocatedInvoiceOptions.map((invoice) => (
-                          <SelectItem key={invoice.id} value={invoice.id}>
-                            {invoice.invoiceNo}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
+                {formData.customerId && (
+                  <AllocationEditor
+                    customerId={formData.customerId}
+                    currency={formData.currency}
+                    funds={funds}
+                    splits={splits}
+                    onChange={setSplits}
+                  />
                 )}
               </div>
               <DialogFooter className="mt-4">
