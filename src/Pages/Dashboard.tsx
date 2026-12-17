@@ -11,7 +11,7 @@ import {
 import { Users, FileText, CreditCard, DollarSign } from 'lucide-react';
 import {
   getCustomerCount,
-  getInvoiceCount,
+  getIssuedInvoiceCount,
   getPaymentCount,
 } from '@/Config/firestore';
 import { useDispatch, useSelector } from 'react-redux';
@@ -52,7 +52,7 @@ export default function Dashboard() {
         const [totalCustomers, totalInvoices, totalPayments] =
           await Promise.all([
             getCustomerCount(),
-            getInvoiceCount(),
+            getIssuedInvoiceCount(),
             getPaymentCount(),
           ]);
 
@@ -146,7 +146,7 @@ export default function Dashboard() {
         <Card onClick={() => navigate('/invoices')} className="cursor-pointer">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">
-              Total Invoices
+              Issued Invoices
             </CardTitle>
             <FileText className="h-4 w-4 text-muted-foreground" />
           </CardHeader>

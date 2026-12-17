@@ -81,7 +81,11 @@ export default function SettingsReconciliationPage() {
         getAllPaymentAllocations(),
       ]);
 
-      setInvoices(invoiceRows.sort((a, b) => compareInvoices(b, a)));
+      setInvoices(
+        invoiceRows
+          .filter((invoice) => invoice.status !== 'draft')
+          .sort((a, b) => compareInvoices(b, a))
+      );
       setPayments(paymentRows.sort((a, b) => comparePayments(b, a)));
       setAllocations(allocationRows);
     } catch (error) {

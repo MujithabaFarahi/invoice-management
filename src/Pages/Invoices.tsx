@@ -555,6 +555,7 @@ export default function Invoices() {
   );
   const isEditingLegacyInvoice =
     !!editingInvoice &&
+    (editingInvoice.status !== 'draft' || editingInvoice.totalAmount > 0) &&
     (!editingInvoice.itemGroups || editingInvoice.itemGroups.length === 0);
   const existingLegacyTotalAmount = toFixed2(editingInvoice?.totalAmount ?? 0);
   const shouldShowExistingLegacyTotal =
@@ -608,14 +609,11 @@ export default function Invoices() {
     const computedItemCount = computedItemGroups.flatMap(
       (group) => group.items
     ).length;
-    const isEditingLegacyWithoutItems =
-      !!editingInvoice &&
-      (!editingInvoice.itemGroups || editingInvoice.itemGroups.length === 0);
 
     if (
       computedItemCount === 0 &&
       submitStatus !== 'draft' &&
-      !isEditingLegacyWithoutItems
+      !isEditingLegacyInvoice
     ) {
       toast.error('Error', {
         description: 'Add at least one invoice item',
@@ -638,9 +636,9 @@ export default function Invoices() {
     }
 
     const shouldPreserveLegacyTotals =
-      isEditingLegacyWithoutItems && computedItemCount === 0;
+      isEditingLegacyInvoice && computedItemCount === 0;
     const shouldKeepLegacyTotalOnItemEdit =
-      isEditingLegacyWithoutItems &&
+      isEditingLegacyInvoice &&
       computedItemCount > 0 &&
       calculatedTotalAmount !== existingLegacyTotalAmount;
     const isPaidOrPartiallyPaidInvoice =
@@ -1197,6 +1195,7 @@ export default function Invoices() {
       accessorKey: 'balance',
       header: () => <div className="text-center">Balance</div>,
       cell: ({ row }) => {
+        if (row.original.status === 'draft') return <span title="Not issued">—</span>;
         const amount = toFixed2(row.getValue('balance'));
         // Format the amount as a dollar amount
         const formatted = new Intl.NumberFormat('en-US', {

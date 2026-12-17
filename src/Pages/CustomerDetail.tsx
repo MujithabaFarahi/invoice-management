@@ -138,55 +138,33 @@ export default function CustomerDetail() {
 
   const [selectedStatuses, setSelectedStatuses] = useState<string[]>([]);
   const [selectedCurrencies, setSelectedCurrencies] = useState<string[]>([]);
-  const statusOptions = ['paid', 'partially_paid', 'pending'];
-  const [stats, setStats] = useState({
-    USDPending: 0,
-    EURPending: 0,
-    JPYPending: 0,
-    USDFBC: 0,
-    EURFBC: 0,
-    JPYFBC: 0,
-  });
-  useEffect(() => {
-    const pending = {
+  const statusOptions = ['draft', 'paid', 'partially_paid', 'pending'];
+  const stats = React.useMemo(() => {
+    const totals = {
       USDPending: 0,
       EURPending: 0,
       JPYPending: 0,
       USDFBC: 0,
       EURFBC: 0,
       JPYFBC: 0,
+      localBankCharge: 0,
     };
-
-    customerInvoices
-      .filter((invoice) => invoice.status !== 'paid')
-      .forEach((invoice) => {
-        if (invoice.currency === 'USD') {
-          pending.USDPending += invoice.balance;
-        } else if (invoice.currency === 'EUR') {
-          pending.EURPending += invoice.balance;
-        } else if (invoice.currency === 'JPY') {
-          pending.JPYPending += invoice.balance;
-        }
-      });
-
-    customerInvoices.forEach((invoice) => {
-      if (invoice.currency === 'USD') {
-        pending.USDFBC += invoice.foreignBankCharge;
-      } else if (invoice.currency === 'EUR') {
-        pending.EURFBC += invoice.foreignBankCharge;
-      } else if (invoice.currency === 'JPY') {
-        pending.JPYFBC += invoice.foreignBankCharge;
+    for (const invoice of customerInvoices) {
+      if (invoice.status === 'draft') continue;
+      totals.localBankCharge += invoice.localBankCharge || 0;
+      const { currency } = invoice;
+      if (currency === 'USD' || currency === 'EUR' || currency === 'JPY') {
+        if (invoice.status !== 'paid') totals[`${currency}Pending`] += invoice.balance;
+        totals[`${currency}FBC`] += invoice.foreignBankCharge || 0;
       }
-    });
-
-    setStats((prev) => ({
-      ...prev,
-      ...pending,
-    }));
+    }
+    return totals;
   }, [customerInvoices]);
 
   const getStatusBadge = (status: string) => {
     switch (status) {
+      case 'draft':
+        return <Badge className="bg-zinc-600 text-zinc-100">Draft</Badge>;
       case 'paid':
         return <Badge className="bg-green-800 text-green-100">Paid</Badge>;
       case 'partially_paid':
@@ -317,6 +295,7 @@ export default function CustomerDetail() {
       accessorKey: 'balance',
       header: () => <div>Balance</div>,
       cell: ({ row }) => {
+        if (row.original.status === 'draft') return <span title="Not issued">—</span>;
         const amount = toFixed2(row.getValue('balance'));
         // Format the amount as a dollar amount
         const formatted = new Intl.NumberFormat('en-US', {
@@ -568,11 +547,7 @@ export default function CustomerDetail() {
                     {new Intl.NumberFormat('ja-JP', {
                       style: 'currency',
                       currency: 'JPY',
-                    }).format(
-                      customerInvoices
-                        .map((inv) => inv.localBankCharge || 0)
-                        .reduce((a, b) => a + b, 0)
-                    )}
+                    }).format(stats.localBankCharge)}
                   </p>
                 </div>
                 <div>
