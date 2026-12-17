@@ -147,7 +147,8 @@ export default function AllocationEditor({
         </p>
       )}
       <div className="max-h-80 overflow-y-auto space-y-2">
-        {options.map((i) => {
+        {/* Display newest first without reversing the oldest-first allocation priority. */}
+        {[...options].reverse().map((i) => {
           const s = splits.find((a) => a.invoiceId === i.id) ?? {
             invoiceId: i.id,
             allocatedAmount: 0,

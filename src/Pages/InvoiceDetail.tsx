@@ -1,3 +1,4 @@
+import { comparePayments, newestLinkedFirst } from "@/lib/listOrder";
 import { useNavigate, useParams } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -14,6 +15,7 @@ import { toast } from "sonner";
 import {
   getInvoiceById,
   getPaymentAllocationsByInvoiceId,
+  getPaymentById,
 } from "@/Config/firestore";
 import type { Invoice, PaymentAllocation } from "@/Config/types";
 import { Label } from "@/components/ui/label";
@@ -42,7 +44,9 @@ export default function InvoiceDetails() {
         const data = await getPaymentAllocationsByInvoiceId(invoiceId);
         const invoice = await getInvoiceById(invoiceId);
         setInvoice(invoice);
-        setAllocations(data);
+        setAllocations(
+          await newestLinkedFirst(data, "paymentId", getPaymentById, comparePayments)
+        );
       } catch (err) {
         console.error("Error fetching invoice:", err);
         toast.error("Failed to load invoice");

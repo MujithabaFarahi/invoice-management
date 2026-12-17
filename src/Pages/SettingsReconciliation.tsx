@@ -1,3 +1,4 @@
+import { compareInvoices, comparePayments } from '@/lib/listOrder';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   getAllPaymentAllocations,
@@ -80,8 +81,8 @@ export default function SettingsReconciliationPage() {
         getAllPaymentAllocations(),
       ]);
 
-      setInvoices(invoiceRows);
-      setPayments(paymentRows);
+      setInvoices(invoiceRows.sort((a, b) => compareInvoices(b, a)));
+      setPayments(paymentRows.sort((a, b) => comparePayments(b, a)));
       setAllocations(allocationRows);
     } catch (error) {
       console.error('Failed to load reconciliation data:', error);
