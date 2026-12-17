@@ -633,7 +633,11 @@ export default function Quotes() {
       !!editingQuote &&
       (!editingQuote.itemGroups || editingQuote.itemGroups.length === 0);
 
-    if (computedItemCount === 0 && !isEditingLegacyWithoutItems) {
+    if (
+      computedItemCount === 0 &&
+      submitStatus !== 'draft' &&
+      !isEditingLegacyWithoutItems
+    ) {
       toast.error('Error', {
         description: 'Add at least one quote item',
       });
