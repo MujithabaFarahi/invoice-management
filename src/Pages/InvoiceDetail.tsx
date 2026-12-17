@@ -198,7 +198,7 @@ export default function InvoiceDetails() {
             <div>
               <p className="text-sm text-muted-foreground">Balance</p>
               <p className="font-medium">
-                {new Intl.NumberFormat("en-US", {
+                {invoice.status === "draft" ? "Not issued" : new Intl.NumberFormat("en-US", {
                   style: "currency",
                   currency: invoice?.currency || "JPY",
                 }).format(invoice.balance)}

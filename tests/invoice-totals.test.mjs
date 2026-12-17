@@ -51,7 +51,7 @@ test(
         },
       ],
     });
-    const { addInvoice, updateInvoice, deleteInvoice } = await import(
+    const { getIssuedInvoiceCount, addInvoice, updateInvoice, deleteInvoice } = await import(
       'data:text/javascript;base64,' +
         Buffer.from(outputFiles[0].contents).toString('base64')
     );
@@ -78,6 +78,32 @@ test(
     };
     await setDoc(jpy, initial);
     await setDoc(usd, { code: 'USD', totalAmount: 0, amountDue: 0 });
+    await t.test('drafts contribute only when issued, exactly once', async () => {
+      const empty = await read(usd);
+      const draft = await addInvoice({ ...invoice(100), status: 'draft' });
+      assert.deepEqual(await read(jpy), initial);
+      await updateInvoice(draft, { currency: 'USD', totalAmount: 13246 });
+      assert.equal((await read(ref(draft))).balance, 13246);
+      assert.equal(await getIssuedInvoiceCount(), 0);
+      assert.deepEqual(await read(jpy), initial);
+      assert.deepEqual(await read(usd), empty);
+      await deleteInvoice(draft);
+      assert.deepEqual(await read(usd), empty);
+
+      const id = await addInvoice({ ...invoice(0), status: 'draft' });
+      await updateInvoice(id, { totalAmount: 200 });
+      assert.deepEqual(await read(jpy), initial);
+      await updateInvoice(id, { status: 'pending' });
+      await updateInvoice(id, { status: 'pending' });
+      assert.equal(await getIssuedInvoiceCount(), 1);
+      assert.deepEqual(await read(jpy), {
+        ...initial,
+        totalAmount: 300,
+        amountDue: 260,
+      });
+      await deleteInvoice(id);
+      assert.deepEqual(await read(jpy), initial);
+    });
     const [a, b] = await Promise.all([
       addInvoice(invoice(150)),
       addInvoice(invoice(200)),

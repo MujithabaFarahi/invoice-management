@@ -166,16 +166,17 @@ export const saveInvoiceMetadataSettings = async (
 
 // Invoice operations
 // Allocations own amountPaid. Invoice edits change billed and outstanding
-// amounts by the same delta, including drafts as in the original create flow.
+// amounts by the same delta, counting only issued invoices.
 async function adjustInvoiceTotals(
   tx: Transaction,
-  changes: [string, number][]
+  changes: [Pick<Invoice, 'currency' | 'totalAmount' | 'status'>, 1 | -1][]
 ) {
   const deltas = new Map<string, number>();
-  for (const [code, amount] of changes) {
-    if (!code || !Number.isFinite(amount))
+  for (const [{ currency: code, totalAmount, status }, sign] of changes) {
+    if (!code || !Number.isFinite(totalAmount))
       throw new Error('Invalid invoice total or currency.');
-    deltas.set(code, toFixed2((deltas.get(code) ?? 0) + amount));
+    if (status === 'draft') continue;
+    deltas.set(code, toFixed2((deltas.get(code) ?? 0) + sign * totalAmount));
   }
 
   // Currency documents use generated IDs. Resolve by code, then read their
@@ -227,15 +228,17 @@ export const addInvoice = async (invoice: Omit<Invoice, 'id'>) => {
     );
   }
   await runTransaction(db, async (tx) => {
-    await adjustInvoiceTotals(tx, [[invoice.currency, invoice.totalAmount]]);
+    await adjustInvoiceTotals(tx, [[invoice, 1]]);
     tx.set(ref, stripUndefinedDeep(invoice));
   });
   return ref.id;
 };
 
-export const getInvoiceCount = async (): Promise<number> => {
+export const getIssuedInvoiceCount = async (): Promise<number> => {
   const coll = collection(db, 'invoices');
-  const snapshot = await getCountFromServer(coll);
+  const snapshot = await getCountFromServer(
+    query(coll, where('status', 'in', ['pending', 'partially_paid', 'paid']))
+  );
   return snapshot.data().count;
 };
 
@@ -338,8 +341,8 @@ export const updateInvoice = async (id: string, data: Partial<Invoice>) => {
     }
     if (next.totalAmount < 0) throw new Error('Invalid invoice total.');
     await adjustInvoiceTotals(tx, [
-      [old.currency, -old.totalAmount],
-      [next.currency, next.totalAmount],
+      [old, -1],
+      [next, 1],
     ]);
     tx.update(ref, { ...patch, balance: toFixed2(next.totalAmount - paid) });
   });
@@ -360,7 +363,7 @@ export const deleteInvoice = async (id: string) => {
         'Remove payment allocations before deleting this invoice.'
       );
     }
-    await adjustInvoiceTotals(tx, [[invoice.currency, -invoice.totalAmount]]);
+    await adjustInvoiceTotals(tx, [[invoice, -1]]);
     tx.delete(ref);
   });
 };
