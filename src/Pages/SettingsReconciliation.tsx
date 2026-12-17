@@ -1,3 +1,4 @@
+import { assigned, reconcileCharges } from '@/lib/chargeReconciliation';
 import { compareInvoices, comparePayments } from '@/lib/listOrder';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -28,38 +29,19 @@ type ChargePair = {
 type ReconciliationIssue = {
   id: string;
   label: string;
+  currency: string;
   expectedForeign: number;
   actualForeign: number;
   expectedLocal: number;
   actualLocal: number;
 };
 
-const assigned = (p: Payment) => ({
-  foreignBankCharge: toFixed2(
-    (p.foreignBankCharge || 0) - (p.unassignedForeign ?? 0)
-  ),
-  localBankCharge: toFixed2(
-    (p.localBankCharge || 0) - (p.unassignedLocal ?? 0)
-  ),
-});
-const isClose = (a: number, b: number) => Math.abs(a - b) <= 0.01;
+const isClose = (a: number, b: number) => toFixed2(a) === toFixed2(b);
 
-const sumCharges = (rows: ChargePair[]): ChargePair =>
-  rows.reduce(
-    (acc, row) => ({
-      foreignBankCharge: toFixed2(
-        acc.foreignBankCharge + (row.foreignBankCharge || 0)
-      ),
-      localBankCharge: toFixed2(
-        acc.localBankCharge + (row.localBankCharge || 0)
-      ),
-    }),
-    { foreignBankCharge: 0, localBankCharge: 0 }
-  );
-
-const formatCurrency = (value: number) =>
+const formatCurrency = (value: number, currency = 'JPY') =>
   new Intl.NumberFormat('en-US', {
-    minimumFractionDigits: 2,
+    style: 'currency',
+    currency,
     maximumFractionDigits: 2,
   }).format(value);
 
@@ -134,6 +116,7 @@ export default function SettingsReconciliationPage() {
       ) {
         issues.push({
           id: payment.id,
+          currency: payment.currency,
           label: payment.paymentNo || payment.id,
           expectedForeign: assigned(payment).foreignBankCharge,
           actualForeign: allocTotals.foreignBankCharge,
@@ -179,6 +162,7 @@ export default function SettingsReconciliationPage() {
       ) {
         issues.push({
           id: invoice.id,
+          currency: invoice.currency,
           label: invoice.invoiceNo || invoice.id,
           expectedForeign: invoice.foreignBankCharge || 0,
           actualForeign: allocTotals.foreignBankCharge,
@@ -191,49 +175,16 @@ export default function SettingsReconciliationPage() {
     return issues;
   }, [allocations, invoices]);
 
-  const orphanAllocations = useMemo(() => {
-    const paymentIds = new Set(payments.map((payment) => payment.id));
-    const invoiceIds = new Set(invoices.map((invoice) => invoice.id));
-
-    return allocations.filter(
-      (alloc) =>
-        !paymentIds.has(alloc.paymentId) || !invoiceIds.has(alloc.invoiceId)
-    );
-  }, [allocations, invoices, payments]);
-
-  const totals = useMemo(() => {
-    const invoiceTotals = sumCharges(invoices);
-    const paymentTotals = sumCharges(payments.map(assigned));
-    const allocationTotals = sumCharges(allocations);
-
-    return {
-      invoiceTotals,
-      paymentTotals,
-      allocationTotals,
-      isForeignMatched:
-        isClose(
-          invoiceTotals.foreignBankCharge,
-          paymentTotals.foreignBankCharge
-        ) &&
-        isClose(
-          invoiceTotals.foreignBankCharge,
-          allocationTotals.foreignBankCharge
-        ),
-      isLocalMatched:
-        isClose(invoiceTotals.localBankCharge, paymentTotals.localBankCharge) &&
-        isClose(
-          invoiceTotals.localBankCharge,
-          allocationTotals.localBankCharge
-        ),
-    };
-  }, [allocations, invoices, payments]);
+  const { rows, invalidLinks } = useMemo(
+    () => reconcileCharges(invoices, payments, allocations),
+    [invoices, payments, allocations]
+  );
 
   const hasIssues =
-    !totals.isForeignMatched ||
-    !totals.isLocalMatched ||
+    rows.some((row) => !row.matched) ||
     paymentIssues.length > 0 ||
     invoiceIssues.length > 0 ||
-    orphanAllocations.length > 0;
+    invalidLinks.length > 0;
 
   if (loading) {
     return (
@@ -258,7 +209,8 @@ export default function SettingsReconciliationPage() {
             <CardTitle>FBC / LBC Reconciliation</CardTitle>
             <p className="text-sm text-muted-foreground">
               Compares assigned charges across payments, allocations and
-              invoices. Unassigned fees stay on the payment.
+              invoices. Unassigned fees stay on the payment. Allocations with
+              missing or mismatched links are listed separately and excluded from totals.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -275,43 +227,37 @@ export default function SettingsReconciliationPage() {
             </Button>
           </div>
         </CardHeader>
-        <CardContent className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-sm">
-          <div className="rounded-md border p-3">
-            <p className="text-muted-foreground">Total FBC (Invoices)</p>
-            <p className="font-semibold">
-              {formatCurrency(totals.invoiceTotals.foreignBankCharge)}
-            </p>
-          </div>
-          <div className="rounded-md border p-3">
-            <p className="text-muted-foreground">Assigned FBC (Payments)</p>
-            <p className="font-semibold">
-              {formatCurrency(totals.paymentTotals.foreignBankCharge)}
-            </p>
-          </div>
-          <div className="rounded-md border p-3">
-            <p className="text-muted-foreground">Total FBC (Allocations)</p>
-            <p className="font-semibold">
-              {formatCurrency(totals.allocationTotals.foreignBankCharge)}
-            </p>
-          </div>
-          <div className="rounded-md border p-3">
-            <p className="text-muted-foreground">Total LBC (Invoices)</p>
-            <p className="font-semibold">
-              {formatCurrency(totals.invoiceTotals.localBankCharge)}
-            </p>
-          </div>
-          <div className="rounded-md border p-3">
-            <p className="text-muted-foreground">Assigned LBC (Payments)</p>
-            <p className="font-semibold">
-              {formatCurrency(totals.paymentTotals.localBankCharge)}
-            </p>
-          </div>
-          <div className="rounded-md border p-3">
-            <p className="text-muted-foreground">Total LBC (Allocations)</p>
-            <p className="font-semibold">
-              {formatCurrency(totals.allocationTotals.localBankCharge)}
-            </p>
-          </div>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Charge</TableHead>
+                <TableHead className="text-right">Invoices</TableHead>
+                <TableHead className="text-right">Assigned payments</TableHead>
+                <TableHead className="text-right">Allocations</TableHead>
+                <TableHead>Status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((row) => (
+                <TableRow key={row.type + row.currency}>
+                  <TableCell className="font-medium">
+                    {row.type} · {row.currency}
+                  </TableCell>
+                  {[row.invoices, row.payments, row.allocations].map((amount, index) => (
+                    <TableCell key={index} className="text-right tabular-nums">
+                      {formatCurrency(amount, row.currency)}
+                    </TableCell>
+                  ))}
+                  <TableCell>
+                    <Badge variant={row.matched ? 'secondary' : 'destructive'}>
+                      {row.matched ? 'Matched' : 'Mismatch'}
+                    </Badge>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         </CardContent>
       </Card>
 
@@ -340,10 +286,10 @@ export default function SettingsReconciliationPage() {
                   <TableRow key={issue.id}>
                     <TableCell className="font-medium">{issue.label}</TableCell>
                     <TableCell className="text-right">
-                      {formatCurrency(issue.expectedForeign)}
+                      {formatCurrency(issue.expectedForeign, issue.currency)}
                     </TableCell>
                     <TableCell className="text-right">
-                      {formatCurrency(issue.actualForeign)}
+                      {formatCurrency(issue.actualForeign, issue.currency)}
                     </TableCell>
                     <TableCell className="text-right">
                       {formatCurrency(issue.expectedLocal)}
@@ -384,10 +330,10 @@ export default function SettingsReconciliationPage() {
                   <TableRow key={issue.id}>
                     <TableCell className="font-medium">{issue.label}</TableCell>
                     <TableCell className="text-right">
-                      {formatCurrency(issue.expectedForeign)}
+                      {formatCurrency(issue.expectedForeign, issue.currency)}
                     </TableCell>
                     <TableCell className="text-right">
-                      {formatCurrency(issue.actualForeign)}
+                      {formatCurrency(issue.actualForeign, issue.currency)}
                     </TableCell>
                     <TableCell className="text-right">
                       {formatCurrency(issue.expectedLocal)}
@@ -405,12 +351,12 @@ export default function SettingsReconciliationPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Orphan Allocations</CardTitle>
+          <CardTitle>Missing or mismatched allocation links</CardTitle>
         </CardHeader>
         <CardContent>
-          {orphanAllocations.length === 0 ? (
+          {invalidLinks.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No orphan allocations.
+              All allocations link to an invoice and payment in the same currency.
             </p>
           ) : (
             <Table>
@@ -422,7 +368,7 @@ export default function SettingsReconciliationPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {orphanAllocations.map((alloc) => (
+                {invalidLinks.map((alloc) => (
                   <TableRow key={alloc.id}>
                     <TableCell>{alloc.id}</TableCell>
                     <TableCell>{alloc.paymentId}</TableCell>
